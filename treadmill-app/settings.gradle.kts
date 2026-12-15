@@ -23,4 +23,5 @@ dependencyResolutionManagement {
 rootProject.name = "TreadCoach"
 
 include(":domain")
+include(":protocol")
 include(":app")

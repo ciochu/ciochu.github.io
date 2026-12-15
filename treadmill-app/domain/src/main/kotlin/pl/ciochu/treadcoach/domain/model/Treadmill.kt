@@ -49,6 +49,16 @@ data class SpeedRange(val minKmh: Double, val maxKmh: Double) {
 
     fun clamp(kmh: Double): Double = kmh.coerceIn(minKmh, maxKmh)
 
+    /**
+     * Rounds to the machine's increment, then clamps. Avoids float noise such
+     * as 8.299999 being sent as 829 instead of 830 hundredths.
+     */
+    fun snap(kmh: Double, incrementKmh: Double): Double {
+        val inc = incrementKmh.takeIf { it > 0 } ?: 0.1
+        val stepped = kotlin.math.round(kmh / inc) * inc
+        return clamp(kotlin.math.round(stepped * 100) / 100.0)
+    }
+
     companion object {
         /**
          * Conservative fallback used until FTMS Supported Speed Range (0x2AD4) is read.

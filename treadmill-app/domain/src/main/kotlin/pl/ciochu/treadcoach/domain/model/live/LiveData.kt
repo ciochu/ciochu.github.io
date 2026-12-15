@@ -30,10 +30,13 @@ sealed interface TreadmillConnection {
     data class Failed(val reason: String) : TreadmillConnection
 }
 
-/** A treadmill (or any FTMS/FitShow device) found while scanning. */
+/** A BLE device found while scanning. */
 data class DiscoveredDevice(
     val address: String,
     val name: String?,
     val rssi: Int,
+    /** Protocols announced in the advertisement. Often empty: many modules do not advertise FTMS. */
     val protocols: Set<TreadmillProtocol>,
+    /** Advertised protocol, known module name or vendor service; confirmed only after connecting. */
+    val isLikelyTreadmill: Boolean,
 )

@@ -9,7 +9,7 @@
 
     <string name="session_notification_title">Połączono z bieżnią</string>
     <string name="session_notification_idle">Trening nie jest aktywny</string>
-    <string name="session_action_stop">Zatrzymaj</string>
+    <string name="session_action_stop">Zatrzymaj i rozłącz</string>
 
     <string name="perm_title">Uprawnienia</string>
     <string name="perm_body">Aplikacja łączy się z bieżnią, zegarkiem i pasem HR przez Bluetooth oraz udostępnia wirtualny czujnik krokowy (foot pod) dla Garmina. Powiadomienie jest potrzebne, aby trening działał przy wygaszonym ekranie.</string>

@@ -1,6 +1,7 @@
 package pl.ciochu.treadcoach.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -10,36 +11,81 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.getSystemService
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import pl.ciochu.treadcoach.MainActivity
 import pl.ciochu.treadcoach.R
+import pl.ciochu.treadcoach.ble.treadmill.TreadmillManager
+import pl.ciochu.treadcoach.core.di.ApplicationScope
 import pl.ciochu.treadcoach.core.notifications.NotificationChannels
 import pl.ciochu.treadcoach.core.permissions.AppPermissions
+import pl.ciochu.treadcoach.domain.model.live.TreadmillConnection
+import pl.ciochu.treadcoach.domain.util.Pace
+import kotlinx.coroutines.CoroutineScope
+import javax.inject.Inject
 
 /**
- * Foreground service that owns everything which must survive the screen turning
- * off: the BLE GATT connection to the treadmill, the HR sensor link, the virtual
- * RSC foot pod (GATT server + advertiser) and the WorkoutEngine timer.
- *
- * Stage 1: lifecycle and notification only. BLE (Stage 2), WorkoutEngine and
- * TTS (Stage 3) and the foot pod (Stage 4) are attached here later.
+ * Foreground service that keeps the process (and so the treadmill link held by
+ * [TreadmillManager]) alive while the screen is off. It runs exactly while a
+ * treadmill is connected. WorkoutEngine and TTS (Stage 3) and the foot pod
+ * (Stage 4) attach here later.
  */
 @AndroidEntryPoint
 class WorkoutSessionService : LifecycleService() {
 
+    @Inject lateinit var treadmill: TreadmillManager
+
+    @Inject @ApplicationScope
+    lateinit var appScope: CoroutineScope
+
+    private var observing = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSession()
-                return START_NOT_STICKY
+        if (intent?.action == ACTION_STOP) {
+            // Brake gently before dropping the link: the belt may be running.
+            // Runs in the app scope so it completes even as this service stops.
+            appScope.launch {
+                treadmill.rampDownAndStop()
+                treadmill.disconnect()
             }
-            else -> if (!promoteToForeground()) return START_NOT_STICKY
+            return START_NOT_STICKY
         }
+        if (!promoteToForeground()) return START_NOT_STICKY
+        observeSession()
         // Not sticky: restarting without the live BLE state would leave the belt
         // running with nobody in control. Crash recovery is handled from Room.
         return START_NOT_STICKY
+    }
+
+    private fun observeSession() {
+        if (observing) return
+        observing = true
+        lifecycleScope.launch {
+            combine(treadmill.connection, treadmill.liveData) { conn, data ->
+                val text = when (conn) {
+                    is TreadmillConnection.Connected -> buildString {
+                        append("%.1f km/h".format(data.speedKmh))
+                        data.distanceKm?.let { append(" · %.2f km".format(it)) }
+                        data.elapsedSec?.let { append(" · ").append(Pace.formatDuration(it)) }
+                    }
+                    else -> null
+                }
+                conn to text
+            }.distinctUntilChanged().collect { (conn, text) ->
+                when (conn) {
+                    is TreadmillConnection.Connected ->
+                        getSystemService<NotificationManager>()?.notify(NOTIFICATION_ID, buildNotification(conn.name, text))
+                    is TreadmillConnection.Connecting -> Unit
+                    else -> stopSession()
+                }
+            }
+        }
     }
 
     private fun promoteToForeground(): Boolean {
@@ -56,7 +102,7 @@ class WorkoutSessionService : LifecycleService() {
             0
         }
         return try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(null, null), type)
             true
         } catch (e: RuntimeException) {
             // ForegroundServiceStartNotAllowedException (API 31+) or SecurityException.
@@ -71,7 +117,7 @@ class WorkoutSessionService : LifecycleService() {
         stopSelf()
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(deviceName: String?, text: String?): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             0,
@@ -84,14 +130,17 @@ class WorkoutSessionService : LifecycleService() {
             Intent(this, WorkoutSessionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = deviceName?.let { getString(R.string.session_notification_title) + ": " + it }
+            ?: getString(R.string.session_notification_title)
         return NotificationCompat.Builder(this, NotificationChannels.SESSION)
             .setSmallIcon(R.drawable.ic_stat_treadmill)
-            .setContentTitle(getString(R.string.session_notification_title))
-            .setContentText(getString(R.string.session_notification_idle))
+            .setContentTitle(title)
+            .setContentText(text ?: getString(R.string.session_notification_idle))
             .setContentIntent(openApp)
             .addAction(0, getString(R.string.session_action_stop), stop)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
@@ -103,16 +152,12 @@ class WorkoutSessionService : LifecycleService() {
         private const val ACTION_STOP = "pl.ciochu.treadcoach.action.STOP_SESSION"
 
         fun start(context: Context) {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, WorkoutSessionService::class.java),
-            )
-        }
-
-        fun stop(context: Context) {
-            context.startService(
-                Intent(context, WorkoutSessionService::class.java).setAction(ACTION_STOP),
-            )
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, WorkoutSessionService::class.java),
+                )
+            }.onFailure { Log.w(TAG, "Session service not started", it) }
         }
     }
 }

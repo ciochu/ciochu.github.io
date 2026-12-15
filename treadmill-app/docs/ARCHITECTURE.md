@@ -31,9 +31,10 @@ pl.ciochu.treadcoach
 │   ├── engine/            [E3]     WorkoutEngine, StepScheduler, HrZoneController, SpeedRamp
 │   └── programs/          [E3]     BuiltInPrograms (Walking Pad, Fat Burn, HIIT, Piramida, HR Zone)
 │
-├── protocol/                       (:protocol) [E2]
-│   ├── ftms/                       TreadmillDataParser, ControlPointCommand, ControlPointResponse
-│   ├── fitshow/                    FitShowFrame, FitShowCodec (XOR checksum)
+├── protocol/                       (:protocol)
+│   ├── BleUuids, TreadmillDetector wykrywanie protokołu (reklama → podpowiedź, GATT → decyzja)
+│   ├── ftms/                       FtmsTreadmillData, FtmsCommand/FtmsResponse, zakresy, Feature, Status
+│   ├── fitshow/                    FitShowCodec (XOR), FitShowFrameAssembler, FitShowStatus (niezweryfikowane)
 │   ├── rsc/               [E4]     RscMeasurementEncoder (1/256 m/s)
 │   └── hr/                [E4]     HeartRateParser (uint8/uint16, RR)
 │
@@ -41,13 +42,15 @@ pl.ciochu.treadcoach
     ├── TreadCoachApp, MainActivity
     ├── core/
     │   ├── di/                     AppModule (dispatchery, ApplicationScope), DatabaseModule, FirebaseModule,
-    │   │                           [E2] BleModule, [E3] EngineModule
+    │   │                           BleModule, [E3] EngineModule
     │   ├── permissions/            AppPermissions (zestawy uprawnień zależne od API)
     │   └── notifications/          NotificationChannels
-    ├── ble/               [E2–E4]
-    │   ├── scanner/                BleScanner (filtry 0x1826 / 0xFFF0 / 0x180D), wykrywanie protokołu
-    │   ├── gatt/                   GattConnection: kolejka operacji GATT (1 naraz), MTU, reconnect
-    │   ├── treadmill/              TreadmillClient (interfejs) → FtmsTreadmillClient, FitShowTreadmillClient
+    ├── ble/
+    │   ├── BleLog                  bufor ruchu BLE (TX/RX/INFO) dla ekranu diagnostycznego
+    │   ├── scanner/                BleScanner: skan bez filtrów sprzętowych + klasyfikacja w kodzie
+    │   ├── gatt/                   GattConnection: kolejka operacji GATT (1 naraz, timeout), subskrypcje
+    │   ├── treadmill/              TreadmillManager (TreadmillController, singleton), TreadmillClient →
+    │   │                           FtmsTreadmillClient, FitShowTreadmillClient
     │   ├── hr/            [E4]     HeartRateClient (0x180D/0x2A37)
     │   └── footpod/       [E4]     RscFootPodServer (BluetoothGattServer + BluetoothLeAdvertiser)
     ├── service/
@@ -64,7 +67,7 @@ pl.ciochu.treadcoach
         ├── permissions/            PermissionGate (BLE + powiadomienia + włączenie BT)
         ├── navigation/             AppNavHost, Route (type-safe, kotlinx.serialization)
         ├── home/                   ekran główny (+ alerty serwisowe w E5)
-        ├── diagnostics/   [E2]     skaner BLE, drzewo usług/charakterystyk, test zmiany prędkości
+        ├── diagnostics/            skaner BLE, drzewo usług/charakterystyk, test zmiany prędkości
         ├── workout/       [E3]     Dashboard (kafelki, +/-, presety, pauza/stop), wybór butów
         ├── programs/      [E3]     lista programów, kreator interwałów
         ├── sensors/       [E4]     foot pod, pas HR, Health Connect
@@ -225,7 +228,7 @@ Schemat eksportowany do `app/schemas/` (migracje od wersji 1).
 Wnioski dla Etapu 2:
 - **Skaner nie może filtrować wyłącznie po `0x1826`**, bo moduł go nie rozgłasza. Filtr: UUID `0x1826`/`0xFFF0`/`0xFFB0`
   lub nazwa `LJJ-*`/`FS-*`, a ostateczny protokół ustalany jest po `discoverServices()`.
-- Sterowanie przez FTMS (`0x2AD9`) jest deklarowane. Do potwierdzenia testem `00` → `07` → `02 F4 01` → `08 01`.
+- Sterowanie przez FTMS (`0x2AD9`) **potwierdzone** w nRF Connect: `00` → `07` → `02 F4 01` → `08 01`.
 - Limity prędkości i nachylenia czytane z `0x2AD4`/`0x2AD5` po połączeniu.
 
 ## 7. Decyzje i ryzyka
