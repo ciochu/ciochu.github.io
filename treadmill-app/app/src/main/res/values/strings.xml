@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TreadCoach</string>
+
+    <string name="channel_session_name">Trwający trening</string>
+    <string name="channel_session_desc">Połączenie z bieżnią i licznik treningu działający w tle</string>
+    <string name="channel_alerts_name">Serwis i sprzęt</string>
+    <string name="channel_alerts_desc">Przypomnienia o smarowaniu pasa, wymianie pasa i zużyciu butów</string>
+
+    <string name="session_notification_title">Połączono z bieżnią</string>
+    <string name="session_notification_idle">Trening nie jest aktywny</string>
+    <string name="session_action_stop">Zatrzymaj</string>
+
+    <string name="perm_title">Uprawnienia</string>
+    <string name="perm_body">Aplikacja łączy się z bieżnią, zegarkiem i pasem HR przez Bluetooth oraz udostępnia wirtualny czujnik krokowy (foot pod) dla Garmina. Powiadomienie jest potrzebne, aby trening działał przy wygaszonym ekranie.</string>
+    <string name="perm_body_legacy_location">Na Androidzie 11 i starszym system wymaga zgody na lokalizację, aby wyszukiwać urządzenia Bluetooth. Aplikacja nie zapisuje Twojej lokalizacji.</string>
+    <string name="perm_grant">Zezwól</string>
+    <string name="perm_open_settings">Otwórz ustawienia</string>
+    <string name="perm_denied_forever">Uprawnienia zostały odrzucone. Włącz je ręcznie w ustawieniach aplikacji.</string>
+    <string name="bt_disabled_title">Bluetooth jest wyłączony</string>
+    <string name="bt_enable">Włącz Bluetooth</string>
+</resources>

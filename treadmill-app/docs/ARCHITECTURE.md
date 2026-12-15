@@ -1,0 +1,222 @@
+# TreadCoach: architektura
+
+Aplikacja na Androida do sterowania bieżnią **Corciano Giro** (i innymi zgodnymi z FTMS / FitShow),
+z planami treningowymi, wirtualnym foot podem dla Garmina, odbiorem tętna BLE, Health Connect
+oraz współdzielonym licznikiem serwisu w Firebase.
+
+## 1. Moduły Gradle
+
+| Moduł | Typ | Zawartość | Dlaczego osobno |
+|---|---|---|---|
+| `:domain` | Kotlin/JVM (bez Androida) | modele, kontrakty repozytoriów, logika czysta (liczniki serwisu, programy, tempo) | szybkie testy JVM bez emulatora; wymusza brak zależności od `android.*` |
+| `:protocol` *(Etap 2)* | Kotlin/JVM | kodeki ramek: FTMS `0x2ACD`/`0x2AD9`, FitShow `0xFFF0` (XOR), RSC `0x2A53`, HR `0x2A37` | parsowanie bajtów to najbardziej podatna na błędy część, więc w 100% testowana jednostkowo |
+| `:app` | Android | UI (Compose), DI (Hilt), BLE (GATT client/server), Foreground Service, Room, Firestore, TTS, Health Connect | wszystko, co wymaga SDK Androida |
+
+`WorkoutEngine` (Etap 3) też trafi do `:domain`. To czysta maszyna stanów sterowana zegarem
+(`kotlinx.coroutines.test` pozwala przewijać czas), z interfejsami `TreadmillController` i `VoiceAnnouncer`
+implementowanymi w `:app`.
+
+## 2. Struktura pakietów
+
+```
+pl.ciochu.treadcoach
+├── domain/                         (:domain)
+│   ├── model/                      Treadmill, ServiceCounter, MaintenanceEvent, UserProfile, HrZones,
+│   │   │                           Shoe, Workout, TelemetrySample, WorkoutStats
+│   │   ├── program/                WorkoutProgram, ProgramBlock (ProgramStep | RepeatBlock),
+│   │   │                           StepGoal (Duration | Distance), StepTarget (Speed | HrZone | Free)
+│   │   └── live/                   TreadmillLiveData, TreadmillConnection, DiscoveredDevice
+│   ├── repository/                 Auth/User/Treadmill/Shoe/Workout/ProgramRepository (interfejsy)
+│   ├── util/                       Pace (km/h ↔ min/km, formatowanie)
+│   ├── engine/            [E3]     WorkoutEngine, StepScheduler, HrZoneController, SpeedRamp
+│   └── programs/          [E3]     BuiltInPrograms (Walking Pad, Fat Burn, HIIT, Piramida, HR Zone)
+│
+├── protocol/                       (:protocol) [E2]
+│   ├── ftms/                       TreadmillDataParser, ControlPointCommand, ControlPointResponse
+│   ├── fitshow/                    FitShowFrame, FitShowCodec (XOR checksum)
+│   ├── rsc/               [E4]     RscMeasurementEncoder (1/256 m/s)
+│   └── hr/                [E4]     HeartRateParser (uint8/uint16, RR)
+│
+└── (:app)
+    ├── TreadCoachApp, MainActivity
+    ├── core/
+    │   ├── di/                     AppModule (dispatchery, ApplicationScope), DatabaseModule, FirebaseModule,
+    │   │                           [E2] BleModule, [E3] EngineModule
+    │   ├── permissions/            AppPermissions (zestawy uprawnień zależne od API)
+    │   └── notifications/          NotificationChannels
+    ├── ble/               [E2–E4]
+    │   ├── scanner/                BleScanner (filtry 0x1826 / 0xFFF0 / 0x180D), wykrywanie protokołu
+    │   ├── gatt/                   GattConnection: kolejka operacji GATT (1 naraz), MTU, reconnect
+    │   ├── treadmill/              TreadmillClient (interfejs) → FtmsTreadmillClient, FitShowTreadmillClient
+    │   ├── hr/            [E4]     HeartRateClient (0x180D/0x2A37)
+    │   └── footpod/       [E4]     RscFootPodServer (BluetoothGattServer + BluetoothLeAdvertiser)
+    ├── service/
+    │   └── WorkoutSessionService   Foreground Service (connectedDevice): właściciel BLE + engine + TTS
+    ├── tts/               [E3]     VoiceAnnouncer (TextToSpeech, pl-PL, audio focus „duck”)
+    ├── health/            [E4]     HealthConnectExporter (ExerciseSession + HR + Distance + Speed + kcal)
+    ├── export/            [E5]     TcxExporter, FitExporter
+    ├── data/
+    │   ├── local/                  Room: TreadCoachDatabase, entity/, dao/, mapper/
+    │   ├── remote/firestore/       FirestorePaths, dto/, FirestoreMappers
+    │   └── repository/    [E5]     implementacje interfejsów z :domain
+    └── ui/
+        ├── theme/                  ciemny motyw, duże cyfry monospace na dashboard
+        ├── permissions/            PermissionGate (BLE + powiadomienia + włączenie BT)
+        ├── navigation/             AppNavHost, Route (type-safe, kotlinx.serialization)
+        ├── home/                   ekran główny (+ alerty serwisowe w E5)
+        ├── diagnostics/   [E2]     skaner BLE, drzewo usług/charakterystyk, test zmiany prędkości
+        ├── workout/       [E3]     Dashboard (kafelki, +/-, presety, pauza/stop), wybór butów
+        ├── programs/      [E3]     lista programów, kreator interwałów
+        ├── sensors/       [E4]     foot pod, pas HR, Health Connect
+        ├── maintenance/   [E5]     smarowanie, wymiana pasa, historia serwisu, zaproszenia
+        ├── shoes/         [E5]
+        └── history/       [E5]     lista + filtry, szczegóły z wykresem, eksport
+```
+
+### Przepływ danych podczas treningu
+
+```
+ Bieżnia ──BLE notify──▶ TreadmillClient ──Flow<TreadmillLiveData>──┐
+ Zegarek/pas ──0x2A37──▶ HeartRateClient ──Flow<Int>───────────────┤
+                                                                    ▼
+                                    WorkoutSessionService (Foreground, connectedDevice)
+                                    └─ WorkoutEngine (stan: krok, czas, dystans)
+                                         ├─ setSpeed() ─▶ TreadmillClient (FTMS 0x02 / FitShow)
+                                         ├─ T-5 s ─────▶ VoiceAnnouncer (TTS)
+                                         ├─ 1 Hz ──────▶ RscFootPodServer ─▶ Garmin
+                                         ├─ 1 Hz ──────▶ Room (telemetry_samples)
+                                         └─ StateFlow<WorkoutState> ─▶ Dashboard (Compose)
+ Po zakończeniu: Room → downsample 5 s → Firestore batch (workout + buty + licznik bieżni)
+                                       → Health Connect
+```
+
+`WorkoutSessionService` jest jedynym właścicielem połączeń BLE. UI tylko obserwuje `StateFlow`
+i wysyła intencje (MVI): `SpeedUp`, `SetPreset(8.0)`, `Pause`, `Stop`. Dzięki temu wygaszenie
+ekranu albo zniszczenie Activity nie przerywa treningu.
+
+## 3. Schemat Firestore
+
+```
+treadmills/{treadmillId}
+  name: string                    "Corciano Giro"
+  bleDeviceId: string             "AA:BB:CC:DD:EE:FF" (adres BLE, wielkie litery)
+  protocol: "FTMS" | "FITSHOW"
+  ownerUid: string
+  authorizedUserUids: string[]    zawsze zawiera ownerUid → jedno zapytanie array-contains
+  totalDistanceKm: number         WSPÓLNY przebieg (FieldValue.increment)
+  lastLubricationKm: number       lubricationIntervalKm: number (np. 150 / 300)
+  lastLubricationAt: timestamp    lastLubricationByUid: string
+  lastBeltChangeKm: number        beltChangeIntervalKm: number (np. 2500)
+  lastBeltChangeAt: timestamp     lastBeltChangeByUid: string
+  minSpeedKmh, maxSpeedKmh: number
+  joinProof: string               ostatni dowód dołączenia (kod lub BLE id), sprawdzany przez reguły
+  createdAt, updatedAt: timestamp
+
+treadmills/{treadmillId}/maintenanceLog/{eventId}       (tylko dopisywanie)
+  type: "LUBRICATION" | "BELT_CHANGE"
+  atKm: number
+  performedByUid, performedByName: string
+  performedAt: timestamp
+  note: string?
+
+deviceIndex/{BLE_ADRES_BEZ_DWUKROPKÓW}                  → { treadmillId }
+inviteCodes/{KOD}                                       → { treadmillId, treadmillName, createdBy, expiresAt }
+
+users/{uid}
+  displayName, email
+  weightKg, birthYear, maxHr, restingHr
+  hrZoneBounds: number[10]        5 par [od, do] (Firestore nie obsługuje tablic w tablicach)
+  unitSystem: "METRIC" | "IMPERIAL"
+  speedStepKmh: 0.1 | 0.5
+  speedPresetsKmh: number[]       [3, 5, 6, 8, 10]
+  voiceCuesEnabled: bool
+  defaultTreadmillId: string?
+
+users/{uid}/shoes/{shoeId}
+  name, brand
+  initialKm, currentKm, maxKm     currentKm zawiera initialKm
+  isActive, isDefault: bool
+
+users/{uid}/workouts/{workoutId}  (id = UUID wygenerowany na telefonie, więc ponowienie zapisu jest idempotentne)
+  treadmillId, programId, programName
+  startedAt: timestamp            („timestamp” ze specyfikacji)
+  durationSec, distanceKm, avgSpeedKmh, maxSpeedKmh, avgHr, maxHr, caloriesKcal
+  shoeId
+  telemetry: [{ t, v, d, hr?, inc?, cad? }]   próbka co ~5 s, krótkie klucze
+  syncedAt: timestamp
+
+users/{uid}/customPrograms/{programId}
+  name, category, description
+  blocks: [ {type:"step", name, kind, goal:{type,seconds|meters}, target:{type,...}, cue?}
+          | {type:"repeat", times, steps:[...]} ]
+  updatedAt
+```
+
+### Zapis zakończonego treningu (jeden atomowy `WriteBatch`)
+
+1. `users/{uid}/workouts/{id}`: `set(dto)`
+2. `users/{uid}/shoes/{shoeId}`: `update(currentKm = increment(distanceKm))`
+3. `treadmills/{tid}`: `update(totalDistanceKm = increment(distanceKm))`
+
+`increment` działa poprawnie przy równoczesnych treningach kilku osób, a batch trafia do kolejki
+offline Firestore, jeśli nie ma sieci. Przed wysłaniem trening jest zapisany w Room (`PENDING`),
+więc nie zginie nawet po wyczyszczeniu cache Firestore.
+
+### Dlaczego telemetria w dokumencie, a nie w podkolekcji
+
+Trening 2 h z próbką co 5 s to ok. 1 440 punktów × ~40 B ≈ 60 KB, czyli daleko od limitu 1 MiB.
+Jeden odczyt dokumentu daje cały wykres. Pole `telemetry` jest wyłączone z indeksowania
+(`fieldOverrides`). Pełna rozdzielczość (1 Hz) zostaje lokalnie w Room.
+
+### Dołączanie do bieżni (wielu użytkowników)
+
+- **Kod zaproszenia:** członek tworzy `inviteCodes/{KOD}` (ważny ≤ 7 dni). Nowy użytkownik czyta kod
+  (`get`, bez `list`), dopisuje siebie do `authorizedUserUids` i ustawia `joinProof = KOD`.
+  Reguła sprawdza, że kod istnieje, wskazuje tę bieżnię i nie wygasł.
+- **Skan BLE:** aplikacja widzi adres bieżni, czyta `deviceIndex/{adres}` → `treadmillId` i dołącza z
+  `joinProof = bleDeviceId`. Dowodem jest fizyczna obecność przy bieżni.
+
+Szkic reguł jest w [`firebase/firestore.rules`](../firebase/firestore.rules). W Etapie 5 zostaną
+przetestowane na emulatorze.
+
+## 4. Room (lokalnie)
+
+| Tabela | Rola |
+|---|---|
+| `workouts` | outbox + historia; `syncStatus`: `IN_PROGRESS` (odzyskiwanie po crashu) → `PENDING` → `SYNCED` / `FAILED` |
+| `telemetry_samples` | próbki 1 Hz, FK z kaskadowym usuwaniem |
+| `custom_programs` | cache własnych planów (bloki jako JSON, kotlinx.serialization) |
+| `known_devices` | sparowane bieżnie i czujniki HR do automatycznego łączenia |
+
+Schemat eksportowany do `app/schemas/` (migracje od wersji 1).
+
+## 5. Uprawnienia Androida
+
+| Uprawnienie | API | Po co |
+|---|---|---|
+| `BLUETOOTH`, `BLUETOOTH_ADMIN` | ≤ 30 | BLE na Androidzie 8–11 |
+| `ACCESS_FINE_LOCATION` | ≤ 30 | bez niego skan BLE nic nie zwraca na API ≤ 30 |
+| `BLUETOOTH_SCAN` (`neverForLocation`) | ≥ 31 | skaner |
+| `BLUETOOTH_CONNECT` | ≥ 31 | GATT client (bieżnia, HR) i GATT server (foot pod) |
+| `BLUETOOTH_ADVERTISE` | ≥ 31 | rozgłaszanie RSC `0x1814` dla Garmina |
+| `FOREGROUND_SERVICE` + `_CONNECTED_DEVICE` | ≥ 28 / ≥ 34 | trening przy wygaszonym ekranie |
+| `POST_NOTIFICATIONS` | ≥ 33 | widoczne powiadomienie sesji i alerty serwisowe |
+| `WAKE_LOCK` | – | timer w trakcie Doze |
+| `health.*` (Exercise, HR, Distance, Speed, kcal) | Health Connect | zgoda w UI Health Connect, nie w dialogu runtime |
+
+`PermissionGate` prosi o BLE i powiadomienia przy pierwszym uruchomieniu, sprawdza stan przy każdym
+`ON_RESUME`, rozpoznaje trwałą odmowę („Otwórz ustawienia”) i prosi o włączenie Bluetooth.
+`WorkoutSessionService` sprawdza uprawnienia przed `startForeground`, bo Android 14+ rzuca
+`SecurityException` dla FGS typu `connectedDevice` bez nich.
+
+## 6. Decyzje i ryzyka
+
+- **FTMS vs FitShow:** wykrywanie po UUID z rekordu reklamowego, a po połączeniu weryfikacja usług.
+  Jeśli FTMS jest obecny, ale Control Point odpowiada `0x80 0x00 0x03` (*Op Code Not Supported* / brak
+  kontroli), a moduł ma też `0xFFF0`, sterowanie przechodzi na FitShow, a dane mogą dalej płynąć z FTMS.
+- **Bezpieczeństwo:** każda zmiana prędkości z programu jest ograniczona do `Treadmill.speedLimits`
+  (z FTMS `0x2AD4`, jeśli bieżnia podaje). Stop/koniec wykonuje rampę w dół (np. −1 km/h co 1 s) zamiast
+  natychmiastowego `0x08`. Utrata BLE w trakcie treningu: ostrzeżenie dźwiękowe i próba ponownego
+  połączenia; nigdy nie przyspieszamy „na ślepo” po odzyskaniu łącza.
+- **Wersje:** Kotlin 2.4.21, bo Hilt 2.61 nie czyta jeszcze metadanych Kotlina 2.5. `compileSdk` 37.2
+  wymagają najnowsze AndroidX/Compose; `targetSdk` 35 zgodnie ze specyfikacją.

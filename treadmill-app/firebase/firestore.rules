@@ -1,0 +1,128 @@
+rules_version = '2';
+
+// DRAFT (Stage 1). Finalized and covered by emulator tests in Stage 5.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+
+    // The owner is always listed in authorizedUserUids, so a single
+    // `array-contains` query returns every treadmill a user may use.
+    function isMember(t) { return signedIn() && me() in t.authorizedUserUids; }
+    function isOwner(t) { return signedIn() && t.ownerUid == me(); }
+
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function addsOnlyMe() {
+      let before = resource.data.authorizedUserUids;
+      let after = request.resource.data.authorizedUserUids;
+      return after.size() == before.size() + 1
+        && after.toSet().difference(before.toSet()) == [me()].toSet();
+    }
+
+    function removesOnlyMe() {
+      let before = resource.data.authorizedUserUids;
+      let after = request.resource.data.authorizedUserUids;
+      return after.size() == before.size() - 1
+        && before.toSet().difference(after.toSet()) == [me()].toSet();
+    }
+
+    function validInvite(code, treadmillId) {
+      let path = /databases/$(db)/documents/inviteCodes/$(code);
+      return exists(path)
+        && get(path).data.treadmillId == treadmillId
+        && get(path).data.expiresAt > request.time;
+    }
+
+    // ---------------- shared treadmills ----------------
+    match /treadmills/{treadmillId} {
+      allow read: if isMember(resource.data);
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == me()
+        && request.resource.data.authorizedUserUids == [me()]
+        && request.resource.data.totalDistanceKm >= 0;
+
+      // Any member: add a finished workout's distance to the shared odometer
+      // (sent as FieldValue.increment in the same batch as the workout).
+      allow update: if isMember(resource.data)
+        && changedOnly(['totalDistanceKm', 'updatedAt'])
+        && request.resource.data.totalDistanceKm > resource.data.totalDistanceKm
+        && request.resource.data.totalDistanceKm - resource.data.totalDistanceKm <= 100;
+
+      // Any member: confirm lubrication / belt change at the current odometer.
+      allow update: if isMember(resource.data)
+        && changedOnly(['lastLubricationKm', 'lastLubricationAt', 'lastLubricationByUid', 'updatedAt'])
+        && request.resource.data.lastLubricationKm == resource.data.totalDistanceKm
+        && request.resource.data.lastLubricationByUid == me();
+      allow update: if isMember(resource.data)
+        && changedOnly(['lastBeltChangeKm', 'lastBeltChangeAt', 'lastBeltChangeByUid', 'updatedAt'])
+        && request.resource.data.lastBeltChangeKm == resource.data.totalDistanceKm
+        && request.resource.data.lastBeltChangeByUid == me();
+
+      // Join: add yourself, proving an invite code or the treadmill's BLE id
+      // (seen only when physically next to it). The proof is written to joinProof.
+      allow update: if signedIn()
+        && !(me() in resource.data.authorizedUserUids)
+        && changedOnly(['authorizedUserUids', 'joinProof', 'updatedAt'])
+        && addsOnlyMe()
+        && (request.resource.data.joinProof == resource.data.bleDeviceId
+            || validInvite(request.resource.data.joinProof, treadmillId));
+
+      // Leave (non-owners).
+      allow update: if isMember(resource.data) && !isOwner(resource.data)
+        && changedOnly(['authorizedUserUids', 'updatedAt'])
+        && removesOnlyMe();
+
+      // Owner: everything else (name, intervals, speed limits, removing members),
+      // but cannot transfer ownership or drop themself from the member list.
+      allow update: if isOwner(resource.data)
+        && request.resource.data.ownerUid == me()
+        && me() in request.resource.data.authorizedUserUids;
+
+      allow delete: if isOwner(resource.data);
+
+      // Append-only service history.
+      match /maintenanceLog/{eventId} {
+        function treadmill() {
+          return get(/databases/$(db)/documents/treadmills/$(treadmillId)).data;
+        }
+        allow read: if isMember(treadmill());
+        allow create: if isMember(treadmill())
+          && request.resource.data.performedByUid == me()
+          && request.resource.data.type in ['LUBRICATION', 'BELT_CHANGE'];
+        allow delete: if isOwner(treadmill());
+      }
+    }
+
+    // BLE address -> treadmill id. Readable by key only (no listing).
+    match /deviceIndex/{bleKey} {
+      allow get: if signedIn();
+      allow create, update: if signedIn()
+        && getAfter(/databases/$(db)/documents/treadmills/$(request.resource.data.treadmillId)).data.ownerUid == me();
+      allow delete: if signedIn()
+        && get(/databases/$(db)/documents/treadmills/$(resource.data.treadmillId)).data.ownerUid == me();
+    }
+
+    // Short-lived invite codes. The code itself is the secret: get by id, never list.
+    match /inviteCodes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.createdBy == me()
+        && isMember(get(/databases/$(db)/documents/treadmills/$(request.resource.data.treadmillId)).data)
+        && request.resource.data.expiresAt < request.time + duration.value(7, 'd');
+      allow delete: if signedIn() && resource.data.createdBy == me();
+    }
+
+    // ---------------- private user data ----------------
+    match /users/{uid} {
+      allow read, write: if signedIn() && me() == uid;
+      match /{sub=**} {
+        allow read, write: if signedIn() && me() == uid;
+      }
+    }
+  }
+}
