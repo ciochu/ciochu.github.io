@@ -209,7 +209,26 @@ Schemat eksportowany do `app/schemas/` (migracje od wersji 1).
 `WorkoutSessionService` sprawdza uprawnienia przed `startForeground`, bo Android 14+ rzuca
 `SecurityException` dla FGS typu `connectedDevice` bez nich.
 
-## 6. Decyzje i ryzyka
+## 6. Zbadany sprzęt: Corciano Giro (nRF Connect)
+
+| Element | Wartość |
+|---|---|
+| Nazwa w reklamie | `LJJ-sports` (Manufacturer `LJJ-sports`, Model `_SPORTS_HJL1.10`, Serial `1909-BLE`, HW 1.0.0, FW 6.1.2) |
+| Usługi w reklamie | `0x180A`, `0xFEE7` (Tencent/WeChat), `0xFFB0` (producent), **bez `0x1826`** |
+| Usługi w GATT | `0x180A`, `0xFEE7` (`FEC7` W, `FEC8` I, `FEC9` R = MAC), `0xFFB0`, **`0x1826` Fitness Machine** |
+| `0x2ACC` Feature | Total Distance, Inclination, Expended Energy, Heart Rate, Elapsed Time; Target: Speed, Inclination |
+| `0x2AD4` Speed Range | 1.0–15.0 km/h, krok 0.1 |
+| `0x2AD5` Inclination Range | 0–10 % |
+| `0x2AD7` HR Range | `00 C7 01` (niepoprawna długość, ignorujemy) |
+| W usłudze FTMS dodatkowo | `d18d2c10-c44c-11e8-a355-529269fb1459` (WRITE, nieznana) |
+
+Wnioski dla Etapu 2:
+- **Skaner nie może filtrować wyłącznie po `0x1826`**, bo moduł go nie rozgłasza. Filtr: UUID `0x1826`/`0xFFF0`/`0xFFB0`
+  lub nazwa `LJJ-*`/`FS-*`, a ostateczny protokół ustalany jest po `discoverServices()`.
+- Sterowanie przez FTMS (`0x2AD9`) jest deklarowane. Do potwierdzenia testem `00` → `07` → `02 F4 01` → `08 01`.
+- Limity prędkości i nachylenia czytane z `0x2AD4`/`0x2AD5` po połączeniu.
+
+## 7. Decyzje i ryzyka
 
 - **FTMS vs FitShow:** wykrywanie po UUID z rekordu reklamowego, a po połączeniu weryfikacja usług.
   Jeśli FTMS jest obecny, ale Control Point odpowiada `0x80 0x00 0x03` (*Op Code Not Supported* / brak

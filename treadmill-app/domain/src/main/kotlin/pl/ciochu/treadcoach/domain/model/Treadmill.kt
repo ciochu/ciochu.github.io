@@ -50,7 +50,10 @@ data class SpeedRange(val minKmh: Double, val maxKmh: Double) {
     fun clamp(kmh: Double): Double = kmh.coerceIn(minKmh, maxKmh)
 
     companion object {
-        /** Corciano Giro: 1.0–12.0 km/h. Overridden by FTMS Supported Speed Range (0x2AD4) when available. */
+        /**
+         * Conservative fallback used until FTMS Supported Speed Range (0x2AD4) is read.
+         * The Corciano Giro module reports 1.0–15.0 km/h there.
+         */
         val DEFAULT = SpeedRange(minKmh = 1.0, maxKmh = 12.0)
     }
 }
