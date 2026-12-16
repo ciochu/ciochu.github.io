@@ -1,6 +1,8 @@
 package pl.ciochu.treadcoach.sensors
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -37,12 +39,23 @@ class SensorHub @Inject constructor(
         scope.launch {
             combine(connected, prefs.prefs.map { it.footPodEnabled }.distinctUntilChanged()) { c, enabled -> c && enabled }
                 .distinctUntilChanged()
-                .collect { run ->
-                    if (run) footPod.start { treadmill.liveData.value.speedKmh } else footPod.stop()
+                .collectLatest { run ->
+                    if (run) {
+                        // Let the treadmill link and HR reconnect settle: the controller
+                        // tends to refuse advertising while it is busy connecting.
+                        delay(FOOT_POD_START_DELAY_MS)
+                        footPod.start { treadmill.liveData.value.speedKmh }
+                    } else {
+                        footPod.stop()
+                    }
                 }
         }
         scope.launch {
             connected.collect { if (it) hr.autoConnect() }
         }
+    }
+
+    private companion object {
+        const val FOOT_POD_START_DELAY_MS = 4_000L
     }
 }

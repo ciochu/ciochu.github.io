@@ -32,6 +32,8 @@ import kotlin.test.assertTrue
 
 /** Treadmill whose belt follows commands instantly. */
 private class InstantTreadmill : TreadmillController {
+    val events = kotlinx.coroutines.flow.MutableSharedFlow<pl.ciochu.treadcoach.domain.model.live.MachineEvent>(extraBufferCapacity = 8)
+    override val machineEvents = events
     val log = mutableListOf<String>()
     override val connection = MutableStateFlow<TreadmillConnection>(TreadmillConnection.Disconnected)
     override val liveData = MutableStateFlow(TreadmillLiveData())
@@ -264,5 +266,66 @@ class WorkoutEngineTest {
         assertTrue(e.state.value.planPositionSec in 20f..30f)
         e.stop()
         job.join()
+    }
+
+    @Test
+    fun `belt stopped on the console pauses the workout and moving again resumes it`() = runTest {
+        val t = InstantTreadmill()
+        val e = engine(twoSteps, t)
+        val job = launch { e.run() }
+        advanceTimeBy(3_000 + 10_000 + 1)
+        runCurrent()
+        assertEquals(WorkoutPhase.RUNNING, e.state.value.phase)
+
+        t.liveData.value = t.liveData.value.copy(speedKmh = 0.0) // pause button on the console
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(WorkoutPhase.PAUSED, e.state.value.phase)
+        val elapsed = e.state.value.elapsedSec
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(WorkoutPhase.PAUSED, e.state.value.phase)
+
+        t.liveData.value = t.liveData.value.copy(speedKmh = 3.0) // resumed on the console
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(WorkoutPhase.RUNNING, e.state.value.phase)
+        assertEquals(5.0, t.liveData.value.speedKmh) // plan speed restored
+        assertTrue(e.state.value.elapsedSec - elapsed <= 1) // paused time not counted
+        e.stop()
+        job.join()
+    }
+
+    @Test
+    fun `stop on the console ends the workout unless restarted`() = runTest {
+        val t = InstantTreadmill()
+        val e = engine(twoSteps, t)
+        val job = launch { e.run() }
+        advanceTimeBy(3_000 + 5_000 + 1)
+        runCurrent()
+
+        t.liveData.value = t.liveData.value.copy(speedKmh = 0.0)
+        t.events.tryEmit(pl.ciochu.treadcoach.domain.model.live.MachineEvent.STOPPED)
+        runCurrent()
+        assertEquals(WorkoutPhase.PAUSED, e.state.value.phase)
+        advanceTimeBy(31_000)
+        runCurrent()
+        job.join()
+        assertEquals(WorkoutPhase.FINISHED, e.state.value.phase)
+        assertEquals(false, e.state.value.completed)
+    }
+
+    @Test
+    fun `safety key ends the workout at once`() = runTest {
+        val t = InstantTreadmill()
+        val e = engine(twoSteps, t)
+        val job = launch { e.run() }
+        advanceTimeBy(3_000 + 5_000 + 1)
+        runCurrent()
+        t.events.tryEmit(pl.ciochu.treadcoach.domain.model.live.MachineEvent.SAFETY_KEY)
+        runCurrent()
+        job.join()
+        assertEquals(WorkoutPhase.FINISHED, e.state.value.phase)
+        assertEquals("Wyciągnięto klucz bezpieczeństwa", e.state.value.message)
     }
 }

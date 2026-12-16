@@ -1,5 +1,7 @@
 package pl.ciochu.treadcoach.ble.treadmill
 
+import pl.ciochu.treadcoach.domain.model.live.MachineEvent
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.Flow
 import pl.ciochu.treadcoach.domain.model.TreadmillProtocol
 import pl.ciochu.treadcoach.domain.model.live.CommandResult
@@ -15,6 +17,9 @@ interface TreadmillClient {
 
     /** Subscribes, reads ranges/features, requests control. */
     suspend fun setup(): TreadmillCapabilities
+
+    /** Pause / stop / start pressed on the console. */
+    val machineEvents: Flow<MachineEvent> get() = emptyFlow()
 
     suspend fun start(): CommandResult
     suspend fun setSpeed(kmh: Double): CommandResult

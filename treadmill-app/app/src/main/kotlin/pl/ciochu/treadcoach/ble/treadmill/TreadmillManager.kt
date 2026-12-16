@@ -1,5 +1,9 @@
 package pl.ciochu.treadcoach.ble.treadmill
 
+import pl.ciochu.treadcoach.domain.model.live.MachineEvent
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import androidx.core.content.getSystemService
@@ -67,6 +71,9 @@ class TreadmillManager @Inject constructor(
     private val _targetSpeedKmh = MutableStateFlow<Double?>(null)
     val targetSpeedKmh: StateFlow<Double?> = _targetSpeedKmh.asStateFlow()
 
+    private val _machineEvents = MutableSharedFlow<MachineEvent>(extraBufferCapacity = 8)
+    override val machineEvents: Flow<MachineEvent> = _machineEvents.asSharedFlow()
+
     private var session: Job? = null
     private var gatt: GattConnection? = null
     private var client: TreadmillClient? = null
@@ -127,10 +134,17 @@ class TreadmillManager @Inject constructor(
             WorkoutSessionService.start(context)
 
             val collector = scope.launch { c.liveData.collect { _liveData.value = it } }
+            val events = scope.launch {
+                c.machineEvents.collect {
+                    log.info(address, "Bieżnia: $it")
+                    _machineEvents.tryEmit(it)
+                }
+            }
             try {
                 conn.state.first { it is GattConnection.State.Disconnected }
             } finally {
                 collector.cancel()
+                events.cancel()
             }
             _connection.value = TreadmillConnection.Failed("Utracono połączenie z bieżnią")
             log.error(address, "Utracono połączenie")

@@ -154,23 +154,35 @@ class RscFootPodServer @Inject constructor(
         val status = withTimeoutOrNull(5_000) { added.await() } ?: error("Brak potwierdzenia usługi RSC")
         if (status != BluetoothGatt.GATT_SUCCESS) error("Dodanie usługi RSC: status $status")
 
-        val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-            .setConnectable(true)
-            .setTimeout(0)
-            .build()
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(BleUuids.RSC_SERVICE))
             .build()
-        // The phone's name goes in the scan response so the watch can show it;
-        // a long name may not fit, so retry without it.
-        var result = advertise(advertiser, settings, data, AdvertiseData.Builder().setIncludeDeviceName(true).build())
-        if (result == AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE) {
-            result = advertise(advertiser, settings, data, null)
+        val withName = AdvertiseData.Builder().setIncludeDeviceName(true).build()
+        // The Bluetooth controller often refuses to advertise while it is busy
+        // connecting (treadmill, HR scan), with "internal error". Retry a few
+        // times with gentler settings; the name in the scan response is optional.
+        val attempts = listOf(
+            Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY, AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, withName),
+            Triple(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
+            Triple(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
+            Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
+        )
+        var result: Int? = null
+        for ((i, a) in attempts.withIndex()) {
+            if (i > 0) delay(RETRY_DELAY_MS * i)
+            runCatching { advertiser.stopAdvertising(advertiseCallback) }
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(a.first)
+                .setTxPowerLevel(a.second)
+                .setConnectable(true)
+                .setTimeout(0)
+                .build()
+            result = advertise(advertiser, settings, data, a.third)
+            if (result == null || result == AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED) break
+            log.info("RSC", "Rozgłaszanie, próba ${i + 1}: ${describe(result)}")
         }
-        if (result != null) error("Rozgłaszanie nie powiodło się (kod $result)")
+        if (result != null) error(describe(result))
         log.info("RSC", "Foot pod rozgłasza usługę 0x1814")
         publish()
     }
@@ -200,7 +212,24 @@ class RscFootPodServer @Inject constructor(
         } else {
             advertiser.startAdvertising(settings, data, advertiseCallback)
         }
-        return withTimeoutOrNull(5_000) { d.await() } ?: AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR
+        return withTimeoutOrNull(5_000) { d.await() } ?: NO_ANSWER
+    }
+
+    private fun describe(code: Int): String = when (code) {
+        AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "Za długie dane rozgłoszenia (kod 1)"
+        AdvertiseCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS ->
+            "Telefon rozgłasza już za dużo usług BLE – zamknij inne aplikacje Bluetooth (kod 2)"
+        AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> "Rozgłaszanie już działa (kod 3)"
+        AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR ->
+            "Bluetooth telefonu odrzucił rozgłaszanie (kod 4). Wyłącz i włącz przełącznik; jeśli nie pomoże – wyłącz i włącz Bluetooth"
+        AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "Ten telefon nie obsługuje trybu czujnika BLE (kod 5)"
+        NO_ANSWER -> "Bluetooth nie odpowiedział na prośbę o rozgłaszanie"
+        else -> "Rozgłaszanie nie powiodło się (kod $code)"
+    }
+
+    private companion object {
+        const val NO_ANSWER = -1
+        const val RETRY_DELAY_MS = 1_500L
     }
 
     private fun publish() {

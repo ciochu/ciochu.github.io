@@ -1,5 +1,7 @@
 package pl.ciochu.treadcoach.domain.model.live
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import pl.ciochu.treadcoach.domain.model.SpeedRange
@@ -14,6 +16,9 @@ interface TreadmillController {
     val connection: StateFlow<TreadmillConnection>
     val liveData: StateFlow<TreadmillLiveData>
     val capabilities: StateFlow<TreadmillCapabilities?>
+
+    /** Pause / stop / start pressed on the machine itself (console, safety key). */
+    val machineEvents: Flow<MachineEvent> get() = emptyFlow()
 
     suspend fun start(): CommandResult
 
@@ -39,6 +44,9 @@ interface TreadmillController {
         return stop()
     }
 }
+
+/** Something the user did on the treadmill itself, not in the app. */
+enum class MachineEvent { STARTED, PAUSED, STOPPED, SAFETY_KEY }
 
 /** What the connected machine reported it can do. */
 data class TreadmillCapabilities(

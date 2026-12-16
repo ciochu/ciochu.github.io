@@ -1,5 +1,6 @@
 package pl.ciochu.treadcoach.ble.treadmill
 
+import pl.ciochu.treadcoach.domain.model.live.MachineEvent
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -53,6 +54,15 @@ class FtmsTreadmillClient(
     val machineStatus: Flow<FtmsStatus> = conn.notifications
         .filter { it.characteristic == BleUuids.FTMS_STATUS }
         .mapNotNull { FtmsStatus.parse(it.value) }
+
+    override val machineEvents: Flow<MachineEvent> = machineStatus.mapNotNull {
+        when (it) {
+            is FtmsStatus.StoppedOrPaused -> if (it.paused) MachineEvent.PAUSED else MachineEvent.STOPPED
+            FtmsStatus.StoppedBySafetyKey -> MachineEvent.SAFETY_KEY
+            FtmsStatus.StartedOrResumed -> MachineEvent.STARTED
+            else -> null
+        }
+    }
 
     override suspend fun setup(): TreadmillCapabilities {
         hasControlPoint = conn.hasCharacteristic(service, BleUuids.FTMS_CONTROL_POINT)

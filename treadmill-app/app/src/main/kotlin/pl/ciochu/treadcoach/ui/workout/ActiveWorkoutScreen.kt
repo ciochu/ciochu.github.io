@@ -368,7 +368,7 @@ private fun LegendDot(color: Color) {
 private fun PhaseBanner(s: WorkoutState) {
     val text = when (s.phase) {
         WorkoutPhase.STARTING -> "Start… bieżnia rusza"
-        WorkoutPhase.PAUSED -> "Pauza"
+        WorkoutPhase.PAUSED -> s.message ?: "Pauza"
         WorkoutPhase.STOPPING -> "Zwalnianie i zatrzymanie…"
         else -> s.message
     } ?: return
@@ -424,7 +424,7 @@ private fun Summary(s: WorkoutState, onClose: () -> Unit) {
             else -> "Trening zakończony"
         }
         Text(title, style = MaterialTheme.typography.headlineMedium)
-        s.message?.takeIf { s.phase == WorkoutPhase.FAILED }?.let { Text(it, color = StatusColors.critical) }
+        s.message?.let { Text(it, color = if (s.phase == WorkoutPhase.FAILED) StatusColors.critical else StatusColors.warning) }
         if (s.trace.size >= 2) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0E11))) {
                 SpeedProfileChart(s.profile, Modifier.fillMaxWidth().height(120.dp).padding(12.dp), trace = s.trace, showAxis = true)

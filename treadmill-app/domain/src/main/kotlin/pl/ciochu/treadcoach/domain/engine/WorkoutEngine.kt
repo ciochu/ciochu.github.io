@@ -1,6 +1,8 @@
 package pl.ciochu.treadcoach.domain.engine
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -11,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import pl.ciochu.treadcoach.domain.model.HrZones
 import pl.ciochu.treadcoach.domain.model.TelemetrySample
+import pl.ciochu.treadcoach.domain.model.live.MachineEvent
 import pl.ciochu.treadcoach.domain.model.live.TreadmillController
 import pl.ciochu.treadcoach.domain.model.program.ProfileBar
 import pl.ciochu.treadcoach.domain.model.program.ProgramStep
@@ -54,6 +57,14 @@ class WorkoutEngine(
         val enforceToleranceKmh: Double = 0.25,
         val enforceAfterTicks: Int = 3,
         val maxResendsPerStep: Int = 2,
+        /** Belt standing still this long while running = paused on the console. */
+        val stillTicksForPause: Int = 3,
+        /** No still-belt detection right after start/resume (the belt is speeding up). */
+        val stillGraceTicks: Int = 8,
+        /** A workout paused on the console ends after this long. */
+        val machinePauseLimitSec: Int = 600,
+        /** After Stop on the console the workout ends unless the belt restarts within this. */
+        val machineStopLimitSec: Int = 30,
         val tickMs: Long = 1_000,
     )
 
@@ -95,6 +106,13 @@ class WorkoutEngine(
     private var resends = 0
     private var hrMissingAnnounced = false
 
+    // ---- paused on the treadmill itself ----
+    private var pausedByMachine = false
+    private var machinePausedSec = 0
+    private var machinePauseLimit = 0
+    private var runningTicks = 0
+    private var stillTicks = 0
+
     // ---- plan (speed profile) ----
     private val baseKmh: List<Double?> = steps.map { (it.target as? StepTarget.Speed)?.kmh }
 
@@ -108,7 +126,16 @@ class WorkoutEngine(
     private var lastTraceSec = -1f
 
     /** Runs the whole workout; returns when it is finished, stopped or failed. */
-    suspend fun run() {
+    suspend fun run(): Unit = coroutineScope {
+        val watcher = launch { treadmill.machineEvents.collect { onMachineEvent(it) } }
+        try {
+            runWorkout()
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private suspend fun runWorkout() {
         require(steps.isNotEmpty()) { "Program has no steps" }
         voice.announce(VoiceMessages.STARTING, urgent = true)
         val started = treadmill.start()
@@ -126,7 +153,11 @@ class WorkoutEngine(
         while (true) {
             delay(config.tickMs)
             val phase = mutex.withLock {
-                if (_state.value.phase == WorkoutPhase.RUNNING) tick()
+                when (_state.value.phase) {
+                    WorkoutPhase.RUNNING -> tick()
+                    WorkoutPhase.PAUSED -> watchMachinePause()
+                    else -> Unit
+                }
                 _state.value.phase
             }
             if (phase == WorkoutPhase.FINISHED || phase == WorkoutPhase.FAILED) return
@@ -183,6 +214,7 @@ class WorkoutEngine(
             return@withLock
         }
         target?.let { treadmill.setSpeed(it) }
+        clearMachinePause()
         update { it.copy(phase = WorkoutPhase.RUNNING, message = null) }
     }
 
@@ -208,6 +240,15 @@ class WorkoutEngine(
     private suspend fun tick() {
         val live = treadmill.liveData.value
         val speed = live.speedKmh
+        runningTicks++
+        if (runningTicks > config.stillGraceTicks && speed < STILL_KMH) {
+            if (++stillTicks >= config.stillTicksForPause) {
+                pauseByMachine(VoiceMessages.PAUSED, "Bieżnia zatrzymana na konsoli. Wznów na bieżni albo zakończ trening.", config.machinePauseLimitSec)
+                return
+            }
+        } else {
+            stillTicks = 0
+        }
         val metres = speed / 3.6 * (config.tickMs / 1000.0)
         elapsedSec++
         stepElapsed++
@@ -339,6 +380,63 @@ class WorkoutEngine(
         }
     }
 
+    private suspend fun onMachineEvent(e: MachineEvent) = mutex.withLock {
+        val phase = _state.value.phase
+        when (e) {
+            MachineEvent.PAUSED -> if (phase == WorkoutPhase.RUNNING) {
+                pauseByMachine(VoiceMessages.PAUSED, "Pauza na bieżni. Wznów na bieżni albo w aplikacji.", config.machinePauseLimitSec)
+            }
+            MachineEvent.STOPPED -> if (phase == WorkoutPhase.RUNNING) {
+                // Some consoles report a pause as a stop: give the user a moment to restart.
+                pauseByMachine(
+                    VoiceMessages.PAUSED,
+                    "Bieżnia zatrzymana. Trening zakończy się za ${config.machineStopLimitSec} s, jeśli jej nie uruchomisz.",
+                    config.machineStopLimitSec,
+                )
+            }
+            MachineEvent.SAFETY_KEY -> if (phase == WorkoutPhase.RUNNING || phase == WorkoutPhase.PAUSED) {
+                update { it.copy(message = "Wyciągnięto klucz bezpieczeństwa") }
+                finish(completed = false, gentle = false)
+            }
+            MachineEvent.STARTED -> if (phase == WorkoutPhase.PAUSED && pausedByMachine) resumeFromMachine()
+        }
+    }
+
+    private fun pauseByMachine(voiceText: String, message: String, limitSec: Int) {
+        pausedByMachine = true
+        machinePausedSec = 0
+        machinePauseLimit = limitSec
+        stillTicks = 0
+        voice.announce(voiceText, urgent = true)
+        update { it.copy(phase = WorkoutPhase.PAUSED, message = message, speedKmh = 0.0) }
+    }
+
+    /** While paused on the console: resume when the belt moves again, end after the limit. */
+    private suspend fun watchMachinePause() {
+        if (!pausedByMachine) return
+        machinePausedSec++
+        if (treadmill.liveData.value.speedKmh >= MOVING_KMH) {
+            resumeFromMachine()
+        } else if (machinePausedSec >= machinePauseLimit) {
+            update { it.copy(message = "Trening zakończony na bieżni") }
+            finish(completed = false, gentle = false)
+        }
+    }
+
+    private suspend fun resumeFromMachine() {
+        clearMachinePause()
+        voice.announce(VoiceMessages.RESUMED, urgent = true)
+        target?.let { treadmill.setSpeed(it) }
+        update { it.copy(phase = WorkoutPhase.RUNNING, message = null) }
+    }
+
+    private fun clearMachinePause() {
+        pausedByMachine = false
+        machinePausedSec = 0
+        runningTicks = 0
+        stillTicks = 0
+    }
+
     private suspend fun setPlanOffset(offset: Double) {
         planOffset = ((offset * 10).roundToInt() / 10.0).coerceIn(-MAX_PLAN_OFFSET_KMH, MAX_PLAN_OFFSET_KMH)
         for (j in index until steps.size) stepOffset[j] = planOffset
@@ -400,9 +498,10 @@ class WorkoutEngine(
         publish(live.speedKmh, heartRate.value, live.inclinePercent)
     }
 
-    private suspend fun finish(completed: Boolean) {
+    private suspend fun finish(completed: Boolean, gentle: Boolean = true) {
         update { it.copy(phase = WorkoutPhase.STOPPING) }
-        treadmill.rampDownAndStop()
+        // The belt already stands still after a stop on the console: no ramp needed.
+        if (gentle) treadmill.rampDownAndStop() else treadmill.stop()
         voice.announce(VoiceMessages.finished(distanceM / 1000.0, elapsedSec), urgent = true)
         update {
             it.copy(
@@ -459,6 +558,8 @@ class WorkoutEngine(
         const val MIN_PLANNED_KMH = 0.5
         const val OPEN_STEP_LOOKAHEAD_SEC = 120
         const val MAX_TRACE_POINTS = 400
+        const val STILL_KMH = 0.1
+        const val MOVING_KMH = 0.5
     }
 
     private inline fun update(f: (WorkoutState) -> WorkoutState) {
