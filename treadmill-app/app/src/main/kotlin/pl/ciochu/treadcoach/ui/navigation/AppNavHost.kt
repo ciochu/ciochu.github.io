@@ -7,14 +7,18 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.serialization.Serializable
 import pl.ciochu.treadcoach.ui.diagnostics.DiagnosticsScreen
 import pl.ciochu.treadcoach.ui.home.HomeScreen
-import pl.ciochu.treadcoach.ui.home.PlaceholderScreen
+import pl.ciochu.treadcoach.ui.account.AccountScreen
+import pl.ciochu.treadcoach.ui.history.HistoryScreen
+import pl.ciochu.treadcoach.ui.history.WorkoutDetailScreen
+import pl.ciochu.treadcoach.ui.maintenance.MaintenanceScreen
+import pl.ciochu.treadcoach.ui.shoes.ShoesScreen
 import pl.ciochu.treadcoach.ui.programs.ProgramEditorScreen
 import pl.ciochu.treadcoach.ui.programs.ProgramPickerScreen
 import pl.ciochu.treadcoach.ui.sensors.SensorsScreen
 import pl.ciochu.treadcoach.ui.settings.SettingsScreen
 import pl.ciochu.treadcoach.ui.workout.ActiveWorkoutScreen
 
-/** Type-safe routes. Screens beyond Home are filled in by later stages. */
+/** Type-safe routes (kotlinx.serialization). */
 sealed interface Route {
     @Serializable data object Home : Route
     @Serializable data object BleDiagnostics : Route
@@ -23,9 +27,11 @@ sealed interface Route {
     @Serializable data object ActiveWorkout : Route
     @Serializable data object Settings : Route
     @Serializable data object Sensors : Route
-    @Serializable data object Maintenance : Route         // Stage 5
-    @Serializable data object Shoes : Route               // Stage 5
-    @Serializable data object History : Route             // Stage 5
+    @Serializable data object Maintenance : Route
+    @Serializable data object Shoes : Route
+    @Serializable data object History : Route
+    @Serializable data class WorkoutDetail(val workoutId: String) : Route
+    @Serializable data object Account : Route
 }
 
 @Composable
@@ -49,8 +55,11 @@ fun AppNavHost() {
         composable<Route.ActiveWorkout> { ActiveWorkoutScreen(onBack = nav::popBackStack) }
         composable<Route.Settings> { SettingsScreen(onBack = nav::popBackStack) }
         composable<Route.Sensors> { SensorsScreen(onBack = nav::popBackStack) }
-        composable<Route.Maintenance> { PlaceholderScreen("Serwis bieżni", "Etap 5", nav::popBackStack) }
-        composable<Route.Shoes> { PlaceholderScreen("Buty", "Etap 5", nav::popBackStack) }
-        composable<Route.History> { PlaceholderScreen("Historia", "Etap 5", nav::popBackStack) }
+        composable<Route.Maintenance> { MaintenanceScreen(onBack = nav::popBackStack, onAccount = { nav.navigate(Route.Account) }) }
+        composable<Route.Shoes> { ShoesScreen(onBack = nav::popBackStack, onAccount = { nav.navigate(Route.Account) }) }
+        composable<Route.History> { HistoryScreen(onBack = nav::popBackStack, onOpen = { nav.navigate(Route.WorkoutDetail(it)) }) }
+        // workoutId reaches WorkoutDetailViewModel through its SavedStateHandle.
+        composable<Route.WorkoutDetail> { WorkoutDetailScreen(onBack = nav::popBackStack) }
+        composable<Route.Account> { AccountScreen(onBack = nav::popBackStack) }
     }
 }

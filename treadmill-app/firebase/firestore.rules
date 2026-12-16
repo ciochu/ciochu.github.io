@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// DRAFT (Stage 1). Finalized and covered by emulator tests in Stage 5.
+// Covered by emulator tests in firebase/test/rules.test.mjs (npm test in firebase/).
 service cloud.firestore {
   match /databases/{db}/documents {
 
@@ -99,9 +99,14 @@ service cloud.firestore {
     }
 
     // BLE address -> treadmill id. Readable by key only (no listing).
+    // Only the owner of the treadmill the entry points to may (re)point it,
+    // so nobody can hijack another household's BLE id.
     match /deviceIndex/{bleKey} {
       allow get: if signedIn();
-      allow create, update: if signedIn()
+      allow create: if signedIn()
+        && getAfter(/databases/$(db)/documents/treadmills/$(request.resource.data.treadmillId)).data.ownerUid == me();
+      allow update: if signedIn()
+        && get(/databases/$(db)/documents/treadmills/$(resource.data.treadmillId)).data.ownerUid == me()
         && getAfter(/databases/$(db)/documents/treadmills/$(request.resource.data.treadmillId)).data.ownerUid == me();
       allow delete: if signedIn()
         && get(/databases/$(db)/documents/treadmills/$(resource.data.treadmillId)).data.ownerUid == me();

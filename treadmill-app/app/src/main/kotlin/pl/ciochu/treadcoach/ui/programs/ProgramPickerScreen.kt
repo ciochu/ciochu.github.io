@@ -57,6 +57,11 @@ import pl.ciochu.treadcoach.domain.model.program.WorkoutProgram
 import pl.ciochu.treadcoach.domain.util.Pace
 import pl.ciochu.treadcoach.ui.theme.StatusColors
 import pl.ciochu.treadcoach.workout.WorkoutSessionController
+import pl.ciochu.treadcoach.domain.model.Shoe
+import pl.ciochu.treadcoach.ui.shoes.ShoeSource
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
 import javax.inject.Inject
 
 @HiltViewModel
@@ -64,7 +69,11 @@ class ProgramPickerViewModel @Inject constructor(
     private val programs: LocalProgramRepository,
     private val session: WorkoutSessionController,
     treadmill: TreadmillManager,
+    shoeSource: ShoeSource,
 ) : ViewModel() {
+    val shoes: StateFlow<List<Shoe>> = shoeSource.shoes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val builtIn: List<WorkoutProgram> = programs.builtInPrograms()
     val custom: StateFlow<List<WorkoutProgram>> = programs.observeCustomPrograms(LocalUser.UID)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -78,8 +87,8 @@ class ProgramPickerViewModel @Inject constructor(
         data class Error(val message: String) : Event
     }
 
-    fun start(p: WorkoutProgram) = viewModelScope.launch {
-        val error = session.start(p, shoeId = null)
+    fun start(p: WorkoutProgram, shoeId: String?) = viewModelScope.launch {
+        val error = session.start(p, shoeId = shoeId)
         _events.send(if (error == null) Event.Started else Event.Error(error))
     }
 
@@ -96,6 +105,15 @@ fun ProgramPickerScreen(
     vm: ProgramPickerViewModel = hiltViewModel(),
 ) {
     val custom by vm.custom.collectAsStateWithLifecycle()
+    val shoes by vm.shoes.collectAsStateWithLifecycle()
+    // null = not chosen yet (use the default pair), NO_SHOES = explicitly none.
+    var shoeChoice by remember { mutableStateOf<String?>(null) }
+    val activeShoes = shoes.filter { it.isActive }
+    val shoeId = when (shoeChoice) {
+        null -> (activeShoes.firstOrNull { it.isDefault } ?: activeShoes.firstOrNull())?.id
+        NO_SHOES -> null
+        else -> shoeChoice
+    }
     val connection by vm.connection.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var preview by remember { mutableStateOf<WorkoutProgram?>(null) }
@@ -155,11 +173,16 @@ fun ProgramPickerScreen(
         AlertDialog(
             onDismissRequest = { preview = null },
             title = { Text(p.name) },
-            text = { ProgramPreview(p) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ProgramPreview(p)
+                    if (activeShoes.isNotEmpty()) ShoePicker(activeShoes, shoeId) { shoeChoice = it ?: NO_SHOES }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     preview = null
-                    vm.start(p)
+                    vm.start(p, shoeId)
                 }) { Text("Start") }
             },
             dismissButton = { TextButton(onClick = { preview = null }) { Text("Anuluj") } },
@@ -202,5 +225,34 @@ fun ProgramPreview(p: WorkoutProgram) {
         if (p.description.isNotBlank()) Text(p.description)
         p.blocks.forEach { b -> Text("• ${b.describe()}", style = MaterialTheme.typography.bodySmall) }
         p.estimatedDurationSec()?.let { Text("Czas: ${Pace.formatDuration(it)}", style = MaterialTheme.typography.labelLarge) }
+    }
+}
+
+private const val NO_SHOES = "-"
+
+@Composable
+private fun ShoePicker(shoes: List<Shoe>, selected: String?, onSelect: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val current = shoes.firstOrNull { it.id == selected }
+    Column {
+        Text("Buty", style = MaterialTheme.typography.labelLarge)
+        OutlinedButton(onClick = { open = true }) {
+            Text(current?.let { "${it.brand} ${it.name}".trim() + if (it.wear >= Shoe.WARN_THRESHOLD) " ⚠" else "" } ?: "Bez butów")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            shoes.forEach { s ->
+                DropdownMenuItem(
+                    text = { Text("${s.brand} ${s.name}".trim() + " · %.0f km".format(s.currentKm)) },
+                    onClick = {
+                        onSelect(s.id)
+                        open = false
+                    },
+                )
+            }
+            DropdownMenuItem(text = { Text("Bez butów") }, onClick = {
+                onSelect(null)
+                open = false
+            })
+        }
     }
 }

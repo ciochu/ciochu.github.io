@@ -52,6 +52,7 @@ class WorkoutSessionController @Inject constructor(
     private val workoutDao: WorkoutDao,
     private val hrMonitor: HeartRateMonitor,
     private val healthConnect: HealthConnectExporter,
+    private val sync: dagger.Lazy<pl.ciochu.treadcoach.data.sync.SyncManager>,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val _engine = MutableStateFlow<WorkoutEngine?>(null)
@@ -196,6 +197,7 @@ class WorkoutSessionController @Inject constructor(
         if (prefs.current().healthConnectExport) {
             healthConnect.export(id)?.let { Log.w(TAG, it) }
         }
+        sync.get().requestSync()
     }
 
     /** Closes a workout left IN_PROGRESS by a crash or a killed process. */

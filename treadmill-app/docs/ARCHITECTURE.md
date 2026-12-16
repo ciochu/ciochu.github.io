@@ -31,7 +31,8 @@ pl.ciochu.treadcoach
 │   ├── engine/                     WorkoutEngine (tik 1 Hz: kroki, zapowiedź T−5 s, regulacja HR,
 │   │                               pilnowanie celu, pauza, łagodny stop), WorkoutState
 │   ├── programs/                   BuiltInPrograms (Walking Pad, Fat Burn ×2, HIIT, Piramida, Strefa HR 2)
-│   └── voice/                      VoiceAnnouncer (interfejs), VoiceMessages (polska odmiana liczebników)
+│   ├── voice/                      VoiceAnnouncer (interfejs), VoiceMessages (polska odmiana liczebników)
+│   └── export/                     TcxWriter, FitWriter (plik aktywności: bieg, bieżnia)
 │
 ├── protocol/                       (:protocol)
 │   ├── BleUuids, TreadmillDetector wykrywanie protokołu (reklama → podpowiedź, GATT → decyzja)
@@ -64,11 +65,13 @@ pl.ciochu.treadcoach
     ├── settings/                   UserPreferences (DataStore): głos, krok +/−, presety, HRmax, buty
     ├── tts/                        AndroidVoiceAnnouncer (TextToSpeech, pl-PL, audio focus „duck”)
     ├── health/                     HealthConnectExporter (ExerciseSession + HR + Distance + Speed + kcal)
-    ├── export/            [E5]     TcxExporter, FitExporter
     ├── data/
     │   ├── local/                  Room: TreadCoachDatabase, entity/, dao/, mapper/
     │   ├── remote/firestore/       FirestorePaths, dto/, FirestoreMappers
-    │   └── repository/    [E5]     implementacje interfejsów z :domain
+    │   ├── remote/auth/            AuthManager (e-mail/hasło, Google przez Credential Manager), FirebaseGate
+    │   ├── repository/             LocalProgramRepository, FirestoreTreadmillRepository, FirestoreShoeRepository
+    │   └── sync/                   SyncManager: outbox treningów (1 batch: trening + buty + licznik bieżni),
+    │                               programy, profil ↔ ustawienia, pobieranie historii z innych telefonów
     └── ui/
         ├── theme/                  ciemny motyw, duże cyfry monospace na dashboard
         ├── permissions/            PermissionGate (BLE + powiadomienia + włączenie BT)
@@ -79,9 +82,10 @@ pl.ciochu.treadcoach
         ├── programs/               lista programów + podgląd, kreator interwałów (ProgramDraft)
         ├── settings/               ustawienia treningu
         ├── sensors/                foot pod, pas HR, Health Connect
-        ├── maintenance/   [E5]     smarowanie, wymiana pasa, historia serwisu, zaproszenia
-        ├── shoes/         [E5]
-        └── history/       [E5]     lista + filtry, szczegóły z wykresem, eksport
+        ├── account/                logowanie, synchronizacja
+        ├── maintenance/            rejestracja/dołączanie, smarowanie, wymiana pasa, historia serwisu, kody
+        ├── shoes/                  lista, zużycie, domyślna para (wybór butów przy starcie programu)
+        └── history/                lista + filtry, szczegóły z wykresem, eksport TCX/FIT, Health Connect
 ```
 
 ### Przepływ danych podczas treningu
@@ -253,3 +257,14 @@ Wnioski dla Etapu 2:
   połączenia; nigdy nie przyspieszamy „na ślepo” po odzyskaniu łącza.
 - **Wersje:** Kotlin 2.4.21, bo Hilt 2.61 nie czyta jeszcze metadanych Kotlina 2.5. `compileSdk` 37.2
   wymagają najnowsze AndroidX/Compose; `targetSdk` 35 zgodnie ze specyfikacją.
+- **Chmura opcjonalna:** bez `google-services.json` nie ma `FirebaseApp`; `FirebaseGate` to wykrywa, a
+  treningi, programy, historia i eksport działają lokalnie. Bieżnia współdzielona, serwis i buty wymagają konta.
+- **Room jako źródło prawdy:** wiersze mają właściciela `local`, kopia w chmurze leży pod `users/{uid}`.
+  Synchronizacja rusza po zalogowaniu, po każdym treningu i ręcznie z ekranu konta.
+- **Brak podwójnego liczenia km:** batch treningu trafia do trwałej kolejki zapisu Firestore i wiersz od razu
+  dostaje `SYNCED`; SDK dostarczy go po powrocie sieci (także po restarcie). Odrzucenie przez reguły → `FAILED`
+  (ponowienie z ekranu konta). Licznik bieżni rośnie tylko, gdy telefon zna powiązanie adres BLE → id bieżni.
+- **Serwis wymaga internetu:** zatwierdzenie smarowania czyta aktualny przebieg w transakcji, bo reguły
+  wymagają dokładnie tej wartości; transakcje nie działają offline.
+- **Usuwanie treningu** nie cofa km butów ani licznika bieżni (reguły pozwalają licznikowi tylko rosnąć).
+

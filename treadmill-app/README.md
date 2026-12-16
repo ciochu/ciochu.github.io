@@ -14,7 +14,7 @@ Architektura, struktura pakietów i schemat Firestore: [docs/ARCHITECTURE.md](do
 | 2 | BLE client: skaner, FTMS + FitShow, komendy prędkości, ekran diagnostyczny | ✅ (FTMS do sprawdzenia w aplikacji) |
 | 3 | WorkoutEngine, dashboard, kreator interwałów, gotowe programy, TTS | ✅ |
 | 4 | Foot pod RSC `0x1814`, tętno `0x180D`, Health Connect | ✅ |
-| 5 | Firestore: bieżnia współdzielona, serwis, buty, historia, eksport TCX/FIT | |
+| 5 | Firestore: bieżnia współdzielona, serwis, buty, historia, eksport TCX/FIT | ✅ |
 
 ## Budowanie
 
@@ -35,7 +35,17 @@ Wymagania: JDK 17+, Android SDK z platformą **android-37.2** (`sdkmanager "plat
 3. Włącz Authentication (Google, Email/Password) i Cloud Firestore.
 4. Wdróż reguły i indeksy: `cd firebase && firebase deploy --only firestore`.
 
-Bez `google-services.json` aplikacja się buduje. Do Etapu 4 można testować BLE bez Firebase.
+Bez `google-services.json` aplikacja się buduje i działa lokalnie (bieżnia, treningi, historia, eksport);
+konto, bieżnia współdzielona, serwis i buty pojawią się po dodaniu pliku.
+
+Logowanie Google: w konsoli Firebase włącz dostawcę Google, dodaj SHA-1 i **pobierz plik ponownie**
+(zawiera wtedy identyfikator klienta OAuth).
+
+### Testy reguł Firestore
+
+```bash
+cd firebase && npm install && npm test   # emulator Firestore (Java 21+), 30 testów
+```
 
 ## Test Etapu 2 na bieżni
 
@@ -67,3 +77,14 @@ Treningi zapisują się lokalnie (Room) i czekają na wysłanie do Firestore w E
    gdy połączysz bieżnię. Program „Strefa tętna 2” używa go zamiast uchwytów.
 4. **Health Connect** → Nadaj uprawnienia → włącz wysyłanie. Zakończony trening pojawi się jako „Bieżnia”
    z dystansem, prędkością, tętnem i kcal (jeśli bieżnia je podaje).
+
+## Test Etapu 5 (wymaga Firebase)
+
+1. **Konto** (ikona na ekranie głównym) → załóż konto e-mail albo zaloguj przez Google.
+2. Połącz bieżnię → **Serwis bieżni** → **Zarejestruj bieżnię**. Pokażą się liczniki smarowania i pasa.
+3. Domownik na swoim telefonie: zaloguj się, połącz z bieżnią → **Dołącz do bieżni** (bez kodu, bo jest obok),
+   albo wpisz kod z **Zaproś**.
+4. **Buty** → dodaj parę i ustaw domyślną. Przed startem programu wybierasz buty w podglądzie.
+5. Po treningu: przebieg bieżni (wspólny dla wszystkich) i butów rośnie o dystans; w **Historii** są filtry,
+   wykres prędkości i tętna, eksport **FIT/TCX** (np. do Garmin Connect lub Stravy) i usuwanie.
+6. **Zatwierdź smarowanie** zeruje licznik przy aktualnym przebiegu i dopisuje wpis do historii serwisu.
