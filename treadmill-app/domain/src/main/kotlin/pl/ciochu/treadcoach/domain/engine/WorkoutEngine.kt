@@ -12,14 +12,18 @@ import kotlinx.coroutines.sync.withLock
 import pl.ciochu.treadcoach.domain.model.HrZones
 import pl.ciochu.treadcoach.domain.model.TelemetrySample
 import pl.ciochu.treadcoach.domain.model.live.TreadmillController
+import pl.ciochu.treadcoach.domain.model.program.ProfileBar
 import pl.ciochu.treadcoach.domain.model.program.ProgramStep
+import pl.ciochu.treadcoach.domain.model.program.SpeedProfile
 import pl.ciochu.treadcoach.domain.model.program.StepGoal
 import pl.ciochu.treadcoach.domain.model.program.StepTarget
+import pl.ciochu.treadcoach.domain.model.program.TracePoint
 import pl.ciochu.treadcoach.domain.model.program.WorkoutProgram
 import pl.ciochu.treadcoach.domain.voice.VoiceAnnouncer
 import pl.ciochu.treadcoach.domain.voice.VoiceMessages
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
  * Runs one workout: a 1 Hz loop that integrates distance, advances program
@@ -64,6 +68,7 @@ class WorkoutEngine(
             stepCount = steps.size,
             step = steps.firstOrNull(),
             nextStep = steps.getOrNull(1),
+            profile = SpeedProfile.of(steps),
         ),
     )
     val state: StateFlow<WorkoutState> = _state.asStateFlow()
@@ -89,6 +94,18 @@ class WorkoutEngine(
     private var mismatchTicks = 0
     private var resends = 0
     private var hrMissingAnnounced = false
+
+    // ---- plan (speed profile) ----
+    private val baseKmh: List<Double?> = steps.map { (it.target as? StepTarget.Speed)?.kmh }
+
+    /** Offset in force for each step; past steps keep the one they ran with. */
+    private val stepOffset = DoubleArray(steps.size)
+    private var planOffset = 0.0
+
+    /** Bar widths of finished steps, so the chart behind the cursor never moves. */
+    private val frozenDurSec = arrayOfNulls<Int>(steps.size)
+    private val trace = ArrayList<TracePoint>()
+    private var lastTraceSec = -1f
 
     /** Runs the whole workout; returns when it is finished, stopped or failed. */
     suspend fun run() {
@@ -122,6 +139,27 @@ class WorkoutEngine(
         if (!isActive()) return@withLock
         val base = target ?: treadmill.liveData.value.speedKmh
         applyManualSpeed(base + deltaKmh)
+    }
+
+    /**
+     * Shifts the current and all remaining speed steps by [deltaKmh] (the
+     * "plan" +/- buttons). Steps without a fixed speed (HR zone, free) are
+     * changed just for now, like [changeSpeedBy].
+     */
+    suspend fun adjustPlanBy(deltaKmh: Double) = mutex.withLock {
+        if (!isActive()) return@withLock
+        if (baseKmh[index] == null) {
+            val base = target ?: treadmill.liveData.value.speedKmh
+            applyManualSpeed(base + deltaKmh)
+            return@withLock
+        }
+        setPlanOffset(planOffset + deltaKmh)
+    }
+
+    /** Back to the program's original speeds (for the current and remaining steps). */
+    suspend fun resetPlan() = mutex.withLock {
+        if (!isActive()) return@withLock
+        setPlanOffset(0.0)
     }
 
     suspend fun setSpeed(kmh: Double) = mutex.withLock {
@@ -186,6 +224,7 @@ class WorkoutEngine(
         )
         synchronized(history) { history += sample }
         _samples.tryEmit(sample)
+        recordTrace(speed)
 
         val step = steps[index]
         (step.target as? StepTarget.HrZone)?.let { controlHeartRate(it, hr) }
@@ -215,6 +254,7 @@ class WorkoutEngine(
 
     private suspend fun enterStep(i: Int) {
         val announcedAlready = upcomingAnnounced
+        if (i != index && frozenDurSec[index] == null) frozenDurSec[index] = currentBarSec()
         index = i
         stepElapsed = 0
         stepDistanceM = 0.0
@@ -227,7 +267,7 @@ class WorkoutEngine(
         val step = steps[i]
         val current = treadmill.liveData.value.speedKmh
         target = when (val t = step.target) {
-            is StepTarget.Speed -> t.kmh
+            is StepTarget.Speed -> plannedKmh(i) ?: t.kmh
             is StepTarget.HrZone -> current.coerceIn(t.minKmh, t.maxKmh)
             StepTarget.Free -> null
         }
@@ -252,7 +292,7 @@ class WorkoutEngine(
             upcomingAnnounced = true
             return
         }
-        val nextKmh = (next.target as? StepTarget.Speed)?.kmh ?: return
+        val nextKmh = plannedKmh(index + 1) ?: return
         val from = target ?: speed
         if (abs(nextKmh - from) < 0.05) return
         voice.announce(VoiceMessages.upcomingChange(remaining.coerceAtLeast(1), from, nextKmh), urgent = true)
@@ -299,6 +339,57 @@ class WorkoutEngine(
         }
     }
 
+    private suspend fun setPlanOffset(offset: Double) {
+        planOffset = ((offset * 10).roundToInt() / 10.0).coerceIn(-MAX_PLAN_OFFSET_KMH, MAX_PLAN_OFFSET_KMH)
+        for (j in index until steps.size) stepOffset[j] = planOffset
+        override = false
+        mismatchTicks = 0
+        resends = 0
+        plannedKmh(index)?.let { t -> if (treadmill.setSpeed(t).isSuccess) target = t }
+        val live = treadmill.liveData.value
+        publish(live.speedKmh, heartRate.value, live.inclinePercent)
+    }
+
+    /** Planned speed of step [j] with the plan offset, fitted to the machine's range. */
+    private fun plannedKmh(j: Int): Double? {
+        val base = baseKmh.getOrNull(j) ?: return null
+        val kmh = base + stepOffset[j]
+        return treadmill.capabilities.value?.let { it.speedRange.snap(kmh, it.speedIncrementKmh) }
+            ?: kmh.coerceAtLeast(MIN_PLANNED_KMH)
+    }
+
+    private fun profile(): List<ProfileBar> = steps.mapIndexed { j, step ->
+        val openSec = if (j == index) maxOf(SpeedProfile.OPEN_STEP_SEC, stepElapsed + OPEN_STEP_LOOKAHEAD_SEC) else SpeedProfile.OPEN_STEP_SEC
+        val bar = SpeedProfile.bar(step, plannedKmh(j), openSec)
+        frozenDurSec[j]?.let { bar.copy(durationSec = it) } ?: bar
+    }
+
+    /** Width of the current step's bar when leaving it. */
+    private fun currentBarSec(): Int =
+        if (steps[index].goal == StepGoal.Open) stepElapsed.coerceAtLeast(1) else SpeedProfile.bar(steps[index], plannedKmh(index)).durationSec
+
+    private fun planPosition(bars: List<ProfileBar>): Float {
+        val before = (0 until index).sumOf { bars[it].durationSec }
+        val dur = bars[index].durationSec
+        val within = when (val g = steps[index].goal) {
+            is StepGoal.Duration -> stepElapsed.coerceAtMost(dur).toFloat()
+            is StepGoal.Distance -> (stepDistanceM / g.meters).toFloat().coerceIn(0f, 1f) * dur
+            StepGoal.Open -> stepElapsed.toFloat()
+        }
+        return before + within
+    }
+
+    /** Keeps the actual-speed line to a few hundred points whatever the workout length. */
+    private fun recordTrace(speed: Double) {
+        val bars = profile()
+        val pos = planPosition(bars)
+        val minGap = maxOf(1f, SpeedProfile.totalSec(bars) / MAX_TRACE_POINTS.toFloat())
+        if (lastTraceSec < 0 || pos - lastTraceSec >= minGap || pos < lastTraceSec) {
+            trace += TracePoint(pos, speed.toFloat())
+            lastTraceSec = pos
+        }
+    }
+
     private suspend fun applyManualSpeed(kmh: Double) {
         val r = treadmill.setSpeed(kmh)
         if (r.isSuccess) {
@@ -336,8 +427,14 @@ class WorkoutEngine(
             is StepGoal.Distance -> (stepDistanceM / g.meters).toFloat()
             StepGoal.Open -> null
         }?.coerceIn(0f, 1f)
+        val bars = profile()
         update {
             it.copy(
+                profile = bars,
+                planPositionSec = planPosition(bars),
+                trace = trace.toList(),
+                plannedSpeedKmh = plannedKmh(index),
+                planOffsetKmh = planOffset,
                 stepIndex = index,
                 step = step,
                 nextStep = steps.getOrNull(index + 1),
@@ -355,6 +452,13 @@ class WorkoutEngine(
                 manualOverride = override,
             )
         }
+    }
+
+    private companion object {
+        const val MAX_PLAN_OFFSET_KMH = 10.0
+        const val MIN_PLANNED_KMH = 0.5
+        const val OPEN_STEP_LOOKAHEAD_SEC = 120
+        const val MAX_TRACE_POINTS = 400
     }
 
     private inline fun update(f: (WorkoutState) -> WorkoutState) {

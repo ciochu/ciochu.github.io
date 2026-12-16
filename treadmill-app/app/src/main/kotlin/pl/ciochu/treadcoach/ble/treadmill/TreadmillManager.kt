@@ -72,9 +72,22 @@ class TreadmillManager @Inject constructor(
     private var client: TreadmillClient? = null
     private val commandMutex = Mutex()
 
+    /** True after the user pressed Disconnect: auto-connect stays off until they connect again. */
+    @Volatile
+    var userDisconnected = false
+        private set
+
     fun connect(address: String, name: String?) {
+        userDisconnected = false
         disconnect()
         session = scope.launch { runSession(address, name) }
+    }
+
+    /** Disconnect button: also stops auto-connect from reconnecting. */
+    fun disconnectByUser() {
+        userDisconnected = true
+        disconnect()
+        _connection.value = TreadmillConnection.Disconnected
     }
 
     fun disconnect() {

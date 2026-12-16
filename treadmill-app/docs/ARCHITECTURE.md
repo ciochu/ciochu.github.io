@@ -268,3 +268,20 @@ Wnioski dla Etapu 2:
   wymagają dokładnie tej wartości; transakcje nie działają offline.
 - **Usuwanie treningu** nie cofa km butów ani licznika bieżni (reguły pozwalają licznikowi tylko rosnąć).
 
+
+## Etap 6: profil prędkości, plan na żywo, auto-łączenie
+
+- `domain/model/program/SpeedProfile.kt`: `ProfileBar` to jedna kolumna wykresu (czas, km/h, tryb SPEED / HR / FREE). `TracePoint` to rzeczywista prędkość na osi czasu planu. `SpeedProfile.of(program)` liczy profil dla kart programów.
+- `WorkoutEngine`:
+  - Bazowe prędkości kroków plus `stepOffset` na krok.
+  - `adjustPlanBy(delta)` przesuwa bieżący i kolejne kroki prędkościowe. Kroki HR i wolne zmienia tylko na bieżąco.
+  - `resetPlan()` cofa przesunięcie.
+  - Szerokości zakończonych kroków są zamrażane, więc wykres za kursorem się nie przesuwa.
+  - Ślad prędkości ma najwyżej ok. 400 punktów.
+  - `WorkoutState` niesie: `profile`, `planPositionSec`, `trace`, `plannedSpeedKmh`, `planOffsetKmh`.
+- `ui/common/SpeedProfileChart.kt`: wykres w stylu konsoli bieżni (komórki „LED” po 1 km/h, kolor od chłodnego do czerwonego), z kursorem i białą linią rzeczywistej prędkości.
+- `ble/treadmill/TreadmillAutoConnect.kt` łączy z ostatnią bieżnią (`KnownDeviceDao.lastAutoConnect`):
+  - przy starcie aplikacji i powrocie na ekran główny,
+  - po włączeniu Bluetooth,
+  - 3 próby po utracie połączenia (co 5 s, 10 s, 15 s).
+  - `TreadmillManager.disconnectByUser()` wyłącza auto-łączenie do następnego ręcznego połączenia.

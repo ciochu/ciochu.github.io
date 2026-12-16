@@ -234,4 +234,35 @@ class WorkoutEngineTest {
         assertEquals("Za 5 sekund przyspieszamy do 6,5 kilometra na godzinę", VoiceMessages.upcomingChange(5, 5.0, 6.5))
         assertEquals("Trening zakończony. Dystans 3,2 kilometra, czas 25 minut.", VoiceMessages.finished(3.2, 1500))
     }
+
+    @Test
+    fun `plan buttons shift the current and remaining steps`() = runTest {
+        val t = InstantTreadmill()
+        val e = engine(twoSteps, t)
+        val job = launch { e.run() }
+        advanceTimeBy(3_000 + 5_000 + 1)
+        runCurrent()
+
+        e.adjustPlanBy(0.5)
+        e.adjustPlanBy(0.5)
+        assertEquals(6.0, t.liveData.value.speedKmh)
+        assertEquals(1.0, e.state.value.planOffsetKmh)
+        assertEquals(6.0, e.state.value.plannedSpeedKmh)
+        assertEquals(listOf(6.0, 9.0), e.state.value.profile.map { it.kmh })
+        assertEquals(false, e.state.value.manualOverride)
+
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals("Bieg", e.state.value.step?.name)
+        assertEquals(9.0, t.liveData.value.speedKmh)
+
+        e.resetPlan()
+        assertEquals(8.0, t.liveData.value.speedKmh)
+        // The finished step keeps the speed it ran with.
+        assertEquals(listOf(6.0, 8.0), e.state.value.profile.map { it.kmh })
+        assertTrue(e.state.value.trace.isNotEmpty())
+        assertTrue(e.state.value.planPositionSec in 20f..30f)
+        e.stop()
+        job.join()
+    }
 }

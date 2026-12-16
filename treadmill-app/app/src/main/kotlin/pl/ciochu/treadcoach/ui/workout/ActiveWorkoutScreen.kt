@@ -1,7 +1,23 @@
 package pl.ciochu.treadcoach.ui.workout
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import pl.ciochu.treadcoach.domain.model.program.SpeedProfile
+import pl.ciochu.treadcoach.domain.model.program.StepGoal
+import pl.ciochu.treadcoach.ui.common.ChartColors
+import pl.ciochu.treadcoach.ui.common.SpeedProfileChart
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +43,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,8 +92,12 @@ class ActiveWorkoutViewModel @Inject constructor(
     val state: StateFlow<WorkoutState?> = session.state
     val prefs: StateFlow<WorkoutPrefs> = prefs.prefs.stateIn(viewModelScope, SharingStarted.Eagerly, WorkoutPrefs())
 
-    fun plus() = session.changeSpeedBy(prefs.value.speedStepKmh)
-    fun minus() = session.changeSpeedBy(-prefs.value.speedStepKmh)
+    /** +/- either shift the remaining plan or change only the current step. */
+    fun plus(wholePlan: Boolean) = change(prefs.value.speedStepKmh, wholePlan)
+    fun minus(wholePlan: Boolean) = change(-prefs.value.speedStepKmh, wholePlan)
+    private fun change(delta: Double, wholePlan: Boolean) =
+        if (wholePlan) session.adjustPlanBy(delta) else session.changeSpeedBy(delta)
+    fun resetPlan() = session.resetPlan()
     fun preset(kmh: Double) = session.setSpeed(kmh)
     fun pause() = session.pause()
     fun resume() = session.resume()
@@ -117,7 +136,7 @@ fun ActiveWorkoutScreen(onBack: () -> Unit, vm: ActiveWorkoutViewModel = hiltVie
                 ended -> Summary(s, onClose = close)
                 else -> Dashboard(
                     s, prefs,
-                    onMinus = vm::minus, onPlus = vm::plus, onPreset = vm::preset,
+                    onMinus = vm::minus, onPlus = vm::plus, onPreset = vm::preset, onResetPlan = vm::resetPlan,
                     onPause = vm::pause, onResume = vm::resume, onSkip = vm::skip,
                     onStop = { confirmStop = true },
                 )
@@ -154,46 +173,133 @@ private fun KeepScreenOn() {
 private fun Dashboard(
     s: WorkoutState,
     prefs: WorkoutPrefs,
-    onMinus: () -> Unit,
-    onPlus: () -> Unit,
+    onMinus: (Boolean) -> Unit,
+    onPlus: (Boolean) -> Unit,
     onPreset: (Double) -> Unit,
+    onResetPlan: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onSkip: () -> Unit,
     onStop: () -> Unit,
 ) {
     val controlsEnabled = s.phase == WorkoutPhase.RUNNING
+    // Plan mode only makes sense on fixed-speed steps of a real program.
+    val planStep = s.plannedSpeedKmh != null
+    var wholePlan by rememberSaveable { mutableStateOf(true) }
+    val adjustPlan = planStep && wholePlan
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PhaseBanner(s)
 
-        // Speed: the biggest number on screen.
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("PRĘDKOŚĆ km/h", style = MaterialTheme.typography.labelLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalIconButton(onClick = onMinus, enabled = controlsEnabled, modifier = Modifier.padding(8.dp)) {
-                        Icon(Icons.Filled.Remove, "Wolniej")
-                    }
-                    Text(
-                        "%.1f".format(s.speedKmh),
-                        fontSize = 72.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                    )
-                    FilledTonalIconButton(onClick = onPlus, enabled = controlsEnabled, modifier = Modifier.padding(8.dp)) {
-                        Icon(Icons.Filled.Add, "Szybciej")
+        // Console-style profile: plan bars, actual speed line, cursor.
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0E11))) {
+            Column(Modifier.padding(12.dp)) {
+                SpeedProfileChart(
+                    s.profile,
+                    Modifier.fillMaxWidth().height(150.dp),
+                    positionSec = s.planPositionSec,
+                    trace = s.trace,
+                    showAxis = true,
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LegendDot(ChartColors.medium)
+                    Text(" plan", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.width(12.dp))
+                    LegendDot(ChartColors.trace)
+                    Text(" rzeczywista", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.weight(1f))
+                    val total = SpeedProfile.totalSec(s.profile)
+                    if (s.profile.size > 1 || s.step?.goal !is StepGoal.Open) {
+                        Text(
+                            Pace.formatDuration(s.planPositionSec.toInt()) + " / " + Pace.formatDuration(total),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
-                s.targetSpeedKmh?.let {
-                    Text(
-                        "cel %.1f km/h".format(it) + if (s.manualOverride) " · ręcznie" else "",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (s.manualOverride) StatusColors.warning else MaterialTheme.colorScheme.primary,
-                    )
+            }
+        }
+
+        // Speed: actual vs planned, and the controls that change them.
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("AKTUALNA km/h", style = MaterialTheme.typography.labelLarge)
+                        Text("%.1f".format(s.speedKmh), fontSize = 64.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                    }
+                    val planned = s.targetSpeedKmh ?: s.plannedSpeedKmh
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (s.manualOverride) "CEL (ręcznie)" else "PLAN km/h", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            planned?.let { "%.1f".format(it) } ?: "--",
+                            fontSize = 44.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (s.manualOverride) StatusColors.warning else MaterialTheme.colorScheme.primary,
+                        )
+                        if (s.planOffsetKmh != 0.0) {
+                            Text(
+                                "plan %+.1f km/h".format(s.planOffsetKmh),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                }
+
+                if (planStep) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        SegmentedButton(
+                            selected = wholePlan,
+                            onClick = { wholePlan = true },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        ) { Text("Cały plan") }
+                        SegmentedButton(
+                            selected = !wholePlan,
+                            onClick = { wholePlan = false },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        ) { Text("Ten odcinek") }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = { onMinus(adjustPlan) },
+                        enabled = controlsEnabled,
+                        modifier = Modifier.weight(1f).height(64.dp),
+                    ) {
+                        Icon(Icons.Filled.Remove, "Wolniej")
+                        Text(" %.1f".format(prefs.speedStepKmh), fontSize = 20.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = { onPlus(adjustPlan) },
+                        enabled = controlsEnabled,
+                        modifier = Modifier.weight(1f).height(64.dp),
+                    ) {
+                        Icon(Icons.Filled.Add, "Szybciej")
+                        Text(" %.1f".format(prefs.speedStepKmh), fontSize = 20.sp)
+                    }
+                }
+                Text(
+                    when {
+                        adjustPlan -> "Zmienia ten i wszystkie kolejne odcinki planu"
+                        planStep -> "Zmienia tylko bieżący odcinek"
+                        else -> "Zmienia prędkość bieżni"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                if (s.planOffsetKmh != 0.0 || s.manualOverride) {
+                    TextButton(onClick = onResetPlan, enabled = controlsEnabled && planStep) {
+                        Icon(Icons.Filled.Refresh, null)
+                        Text(" Wróć do planu")
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
                     prefs.presetsKmh.forEach { p ->
@@ -251,6 +357,11 @@ private fun Dashboard(
             Text(" Zakończ trening")
         }
     }
+}
+
+@Composable
+private fun LegendDot(color: Color) {
+    Box(Modifier.size(8.dp).background(color, CircleShape))
 }
 
 @Composable
@@ -314,6 +425,11 @@ private fun Summary(s: WorkoutState, onClose: () -> Unit) {
         }
         Text(title, style = MaterialTheme.typography.headlineMedium)
         s.message?.takeIf { s.phase == WorkoutPhase.FAILED }?.let { Text(it, color = StatusColors.critical) }
+        if (s.trace.size >= 2) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0E11))) {
+                SpeedProfileChart(s.profile, Modifier.fillMaxWidth().height(120.dp).padding(12.dp), trace = s.trace, showAxis = true)
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Tile("CZAS", Pace.formatDuration(s.elapsedSec))
             Tile("DYSTANS km", "%.2f".format(s.distanceKm))

@@ -139,6 +139,8 @@ class WorkoutSessionController @Inject constructor(
 
     fun changeSpeedBy(delta: Double) = launchCmd { it.changeSpeedBy(delta) }
     fun setSpeed(kmh: Double) = launchCmd { it.setSpeed(kmh) }
+    fun adjustPlanBy(delta: Double) = launchCmd { it.adjustPlanBy(delta) }
+    fun resetPlan() = launchCmd { it.resetPlan() }
     fun pause() = launchCmd { it.pause() }
     fun resume() = launchCmd { it.resume() }
     fun skipStep() = launchCmd { it.skipStep() }

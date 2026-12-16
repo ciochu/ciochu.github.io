@@ -1,6 +1,8 @@
 package pl.ciochu.treadcoach.domain.engine
 
+import pl.ciochu.treadcoach.domain.model.program.ProfileBar
 import pl.ciochu.treadcoach.domain.model.program.ProgramStep
+import pl.ciochu.treadcoach.domain.model.program.TracePoint
 
 enum class WorkoutPhase {
     /** Start sent, treadmill counting down. */
@@ -42,4 +44,14 @@ data class WorkoutState(
     /** Whole program completed (vs. stopped early). */
     val completed: Boolean = false,
     val message: String? = null,
+    /** Speed profile of the whole program with the current plan adjustments. */
+    val profile: List<ProfileBar> = emptyList(),
+    /** Current position on the profile's time axis. */
+    val planPositionSec: Float = 0f,
+    /** Actual belt speed plotted on the profile's time axis. */
+    val trace: List<TracePoint> = emptyList(),
+    /** Planned speed of the current step (after plan adjustments), null when not speed-based. */
+    val plannedSpeedKmh: Double? = null,
+    /** How much the remaining plan was shifted by the user, km/h. */
+    val planOffsetKmh: Double = 0.0,
 )

@@ -15,6 +15,7 @@ Architektura, struktura pakietów i schemat Firestore: [docs/ARCHITECTURE.md](do
 | 3 | WorkoutEngine, dashboard, kreator interwałów, gotowe programy, TTS | ✅ |
 | 4 | Foot pod RSC `0x1814`, tętno `0x180D`, Health Connect | ✅ |
 | 5 | Firestore: bieżnia współdzielona, serwis, buty, historia, eksport TCX/FIT | ✅ |
+| 6 | Nowy ekran główny z kartami treningów i wykresem prędkości, plan vs rzeczywistość na żywo, +/- zmieniające plan, auto-łączenie z ostatnią bieżnią | ✅ |
 
 ## Budowanie
 
@@ -88,3 +89,13 @@ Treningi zapisują się lokalnie (Room) i czekają na wysłanie do Firestore w E
 5. Po treningu: przebieg bieżni (wspólny dla wszystkich) i butów rośnie o dystans; w **Historii** są filtry,
    wykres prędkości i tętna, eksport **FIT/TCX** (np. do Garmin Connect lub Stravy) i usuwanie.
 6. **Zatwierdź smarowanie** zeruje licznik przy aktualnym przebiegu i dopisuje wpis do historii serwisu.
+
+## Test Etapu 6 (wygląd, plan na żywo, auto-łączenie)
+
+1. Połącz się raz z bieżnią (Diagnostyka BLE). Zamknij aplikację i otwórz ją ponownie: karta u góry ekranu głównego powinna sama przejść w „Łączenie…”, a potem w „Połączono”.
+2. Naciśnij **Rozłącz**: aplikacja nie łączy się ponownie sama, dopóki nie naciśniesz **Połącz**. Wyłączenie i włączenie Bluetooth też uruchamia auto-łączenie, chyba że wcześniej było ręczne rozłączenie.
+3. Na ekranie głównym karty treningów pokazują profil prędkości jak na konsoli bieżni (kolumna = odcinek, szerokość = czas, kolor = prędkość). Stuknij kartę → podgląd → **Start**.
+4. W trakcie treningu: wykres planu z kursorem i białą linią rzeczywistej prędkości, obok siebie **AKTUALNA** i **PLAN**.
+   - Tryb **Cały plan**: +/- przesuwa bieżący i wszystkie kolejne odcinki (np. +0,5 km/h). Zapowiedzi głosowe używają już nowych prędkości.
+   - Tryb **Ten odcinek**: zmiana tylko do końca bieżącego odcinka.
+   - **Wróć do planu** cofa przesunięcie.

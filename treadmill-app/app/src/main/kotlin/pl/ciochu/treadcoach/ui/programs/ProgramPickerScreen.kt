@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import pl.ciochu.treadcoach.domain.model.program.SpeedProfile
+import pl.ciochu.treadcoach.ui.common.SpeedProfileChart
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -205,8 +209,12 @@ fun ProgramPickerScreen(
 
 @Composable
 private fun ProgramCard(p: WorkoutProgram, onClick: () -> Unit, actions: @Composable () -> Unit = {}) {
+    val bars = androidx.compose.runtime.remember(p) { SpeedProfile.of(p) }
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!p.isManual) {
+                SpeedProfileChart(bars, Modifier.width(96.dp).height(56.dp).padding(end = 12.dp), compact = true)
+            }
             Column(Modifier.weight(1f)) {
                 Text(p.name, style = MaterialTheme.typography.titleMedium)
                 if (p.description.isNotBlank()) Text(p.description, style = MaterialTheme.typography.bodySmall)
@@ -222,6 +230,7 @@ private fun ProgramCard(p: WorkoutProgram, onClick: () -> Unit, actions: @Compos
 @Composable
 fun ProgramPreview(p: WorkoutProgram) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!p.isManual) SpeedProfileChart(SpeedProfile.of(p), Modifier.fillMaxWidth().height(120.dp), showAxis = true)
         if (p.description.isNotBlank()) Text(p.description)
         p.blocks.forEach { b -> Text("• ${b.describe()}", style = MaterialTheme.typography.bodySmall) }
         p.estimatedDurationSec()?.let { Text("Czas: ${Pace.formatDuration(it)}", style = MaterialTheme.typography.labelLarge) }
