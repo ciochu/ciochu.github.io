@@ -23,7 +23,7 @@ class FirebaseGate @Inject constructor(@ApplicationContext context: Context) {
 
     val db: FirebaseFirestore? by lazy {
         if (!available) return@lazy null
-        FirebaseFirestore.getInstance().apply {
+        FirebaseFirestore.getInstance(FirebaseApp.getInstance(), DATABASE_ID).apply {
             // Offline-first: the treadmill room may have poor Wi-Fi. Writes are
             // queued in the persistent cache and sent once online.
             firestoreSettings = firestoreSettings {
@@ -39,7 +39,9 @@ class FirebaseGate @Inject constructor(@ApplicationContext context: Context) {
         .takeIf { it != 0 }
         ?.let(context::getString)
 
-    private companion object {
-        const val CACHE_SIZE_BYTES = 50L * 1024 * 1024
+    companion object {
+        /** Named Firestore database in the shared Firebase project (other apps use their own). */
+        const val DATABASE_ID = "treadcoach"
+        private const val CACHE_SIZE_BYTES = 50L * 1024 * 1024
     }
 }
