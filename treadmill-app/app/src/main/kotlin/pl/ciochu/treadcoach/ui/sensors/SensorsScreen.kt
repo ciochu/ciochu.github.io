@@ -1,5 +1,13 @@
 package pl.ciochu.treadcoach.ui.sensors
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.CheckCircle
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.clickable
@@ -71,7 +79,7 @@ import javax.inject.Inject
 @HiltViewModel
 class SensorsViewModel @Inject constructor(
     private val store: UserPreferences,
-    footPod: RscFootPodServer,
+    private val footPod: RscFootPodServer,
     private val hr: HeartRateMonitor,
     private val scanner: BleScanner,
     knownDevices: KnownDeviceDao,
@@ -101,6 +109,7 @@ class SensorsViewModel @Inject constructor(
     fun refreshHealth() = viewModelScope.launch { _hcGranted.value = runCatching { health.hasPermissions() }.getOrDefault(false) }
 
     fun setFootPod(v: Boolean) = viewModelScope.launch { store.setFootPodEnabled(v) }
+    fun restartFootPod() = footPod.restart()
     fun setHealthExport(v: Boolean) = viewModelScope.launch { store.setHealthConnectExport(v) }
 
     fun scanHr() {
@@ -174,29 +183,13 @@ fun SensorsScreen(onBack: () -> Unit, vm: SensorsViewModel = hiltViewModel()) {
         ) {
             // --- Foot pod ---
             item {
-                Section("Foot pod dla Garmina") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Udostępniaj prędkość bieżni jako czujnik nożny (RSC)", Modifier.weight(1f))
-                        Switch(checked = prefs.footPodEnabled, onCheckedChange = vm::setFootPod)
-                    }
-                    val (text, color) = when (val s = footPod) {
-                        FootPodState.Off -> (if (prefs.footPodEnabled && treadmill !is TreadmillConnection.Connected) "Włączy się po połączeniu z bieżnią" else "Wyłączony") to null
-                        FootPodState.Starting -> "Uruchamianie…" to null
-                        is FootPodState.Active -> when {
-                            s.subscribers > 0 -> "Wysyła dane do: ${s.connected.joinToString()}" to StatusColors.ok
-                            s.connected.isNotEmpty() -> "Połączony: ${s.connected.joinToString()} (czeka na subskrypcję)" to StatusColors.warning
-                            else -> "Rozgłasza się, czeka na zegarek" to StatusColors.warning
-                        }
-                        is FootPodState.Failed -> "Błąd: ${s.reason}" to StatusColors.critical
-                    }
-                    Text(text, color = color ?: MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "Na zegarku Garmin: Ustawienia → Czujniki i akcesoria → Dodaj nowy → Czujnik nożny (Foot Pod). " +
-                            "Potem w czujniku ustaw „Tryb prędkości: Zawsze” (Speed Source: Always), " +
-                            "kalibrację 100 % i bieg w trybie „Bieżnia”.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                FootPodCard(
+                    enabled = prefs.footPodEnabled,
+                    state = footPod,
+                    treadmill = treadmill,
+                    onEnabled = vm::setFootPod,
+                    onRetry = vm::restartFootPod,
+                )
             }
 
             // --- HR sensor ---
@@ -280,6 +273,140 @@ private fun Section(title: String, content: @Composable () -> Unit) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             content()
+        }
+    }
+}
+
+private enum class StepStatus { DONE, ACTIVE, WAITING, FAILED }
+
+/**
+ * Foot pod status as four steps (treadmill → visible → watch → data) with a
+ * progress bar while something is happening and a button when the user can act.
+ * The switch only says whether the foot pod should run during treadmill sessions.
+ */
+@Composable
+private fun FootPodCard(
+    enabled: Boolean,
+    state: FootPodState,
+    treadmill: TreadmillConnection,
+    onEnabled: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val connected = treadmill is TreadmillConnection.Connected
+    val active = state as? FootPodState.Active
+    val sending = active != null && active.watches.isNotEmpty()
+
+    Section("Foot pod dla Garmina") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Udostępniaj prędkość bieżni jako czujnik nożny (RSC)")
+                Text(
+                    "Uruchamia się sam po połączeniu z bieżnią",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = onEnabled)
+        }
+        if (!enabled) return@Section
+
+        // Headline: what is happening right now.
+        val (headline, color) = when {
+            !connected -> "Czeka na połączenie z bieżnią" to MaterialTheme.colorScheme.onSurfaceVariant
+            state is FootPodState.Failed -> "Nie udało się uruchomić" to StatusColors.critical
+            state is FootPodState.Starting -> "Uruchamianie… (próba ${state.attempt}/${state.attempts})" to StatusColors.warning
+            sending -> "Wysyła %.1f km/h do: %s".format(active!!.speedKmh, active.watches.joinToString()) to StatusColors.ok
+            active != null && active.pending.isNotEmpty() -> "Zegarek ${active.pending.joinToString()} łączy się…" to StatusColors.warning
+            active != null -> "Widoczny – dodaj czujnik na zegarku" to StatusColors.warning
+            else -> "Uruchomi się za chwilę…" to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Text(headline, style = MaterialTheme.typography.titleMedium, color = color)
+        val busy = connected && (state is FootPodState.Starting || state == FootPodState.Off || (active != null && !sending))
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        // Steps.
+        val treadmillStep = if (connected) StepStatus.DONE else StepStatus.ACTIVE
+        val visibleStep = when {
+            !connected -> StepStatus.WAITING
+            state is FootPodState.Failed -> StepStatus.FAILED
+            active != null -> StepStatus.DONE
+            else -> StepStatus.ACTIVE
+        }
+        val watchStep = when {
+            active == null -> StepStatus.WAITING
+            active.watches.isNotEmpty() || active.pending.isNotEmpty() -> StepStatus.DONE
+            else -> StepStatus.ACTIVE
+        }
+        val dataStep = when {
+            sending -> StepStatus.DONE
+            active != null && active.pending.isNotEmpty() -> StepStatus.ACTIVE
+            else -> StepStatus.WAITING
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StepRow(treadmillStep, "Bieżnia połączona")
+            StepRow(
+                visibleStep,
+                "Telefon widoczny jako czujnik nożny",
+                (state as? FootPodState.Failed)?.reason,
+            )
+            StepRow(
+                watchStep,
+                "Zegarek połączony",
+                if (watchStep == StepStatus.ACTIVE) "Zegarek: Ustawienia → Czujniki i akcesoria → Dodaj nowy → Czujnik nożny" else null,
+            )
+            StepRow(
+                dataStep,
+                "Zegarek odbiera prędkość",
+                if (dataStep == StepStatus.ACTIVE) "Rozpocznij na zegarku aktywność „Bieżnia”" else null,
+            )
+        }
+
+        if (state is FootPodState.Failed && connected) {
+            Button(onClick = onRetry) {
+                Icon(Icons.Filled.Refresh, null)
+                Text(" Spróbuj ponownie")
+            }
+        } else if (active != null && !sending) {
+            OutlinedButton(onClick = onRetry) {
+                Icon(Icons.Filled.Refresh, null)
+                Text(" Uruchom ponownie")
+            }
+        }
+        Text(
+            "Ustaw w czujniku na zegarku: „Tryb prędkości: Zawsze” (Speed Source: Always) i kalibrację 100 %.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun StepRow(status: StepStatus, title: String, detail: String? = null) {
+    Row(verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            when (status) {
+                StepStatus.DONE -> Icon(Icons.Filled.CheckCircle, null, tint = StatusColors.ok, modifier = Modifier.size(20.dp))
+                StepStatus.ACTIVE -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                StepStatus.FAILED -> Icon(Icons.Filled.Error, null, tint = StatusColors.critical, modifier = Modifier.size(20.dp))
+                StepStatus.WAITING -> Icon(
+                    Icons.Filled.RadioButtonUnchecked, null,
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Column(Modifier.padding(start = 10.dp)) {
+            Text(
+                title,
+                color = if (status == StepStatus.WAITING) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            detail?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (status == StepStatus.FAILED) StatusColors.critical else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

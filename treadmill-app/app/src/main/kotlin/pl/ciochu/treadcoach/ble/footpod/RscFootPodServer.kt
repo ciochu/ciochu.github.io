@@ -42,10 +42,15 @@ import javax.inject.Singleton
 
 sealed interface FootPodState {
     data object Off : FootPodState
-    data object Starting : FootPodState
+    /** Asking the phone to advertise; [attempt] of [attempts]. */
+    data class Starting(val attempt: Int, val attempts: Int) : FootPodState
 
-    /** Advertising; [subscribers] watches are receiving data. */
-    data class Active(val connected: List<String>, val subscribers: Int) : FootPodState
+    /**
+     * Advertising. [watches] receive data; [pending] connected and talk to the
+     * RSC service but have not subscribed yet. Other links of the phone
+     * (the treadmill, tags) are not listed.
+     */
+    data class Active(val watches: List<String>, val pending: List<String>, val speedKmh: Double) : FootPodState
     data class Failed(val reason: String) : FootPodState
 }
 
@@ -78,12 +83,27 @@ class RscFootPodServer @Inject constructor(
 
     @Volatile private var totalDistanceM = 0.0
 
+    @Volatile private var currentKmh = 0.0
+    private var lastSpeed: (() -> Double)? = null
+
+    /** Devices that used the RSC service (read a value, wrote the CCCD): watches, not other links. */
+    private val usedService = ConcurrentHashMap.newKeySet<String>()
+
+    /** "Try again" button. */
+    fun restart() {
+        val speed = lastSpeed ?: return
+        stop()
+        _state.value = FootPodState.Off
+        start(speed)
+    }
+
     val isRunning: Boolean get() = _state.value !is FootPodState.Off && _state.value !is FootPodState.Failed
 
     /** Starts serving; [speedKmh] is sampled once per second. */
     fun start(speedKmh: () -> Double) {
         if (isRunning) return
-        _state.value = FootPodState.Starting
+        lastSpeed = speedKmh
+        _state.value = FootPodState.Starting(1, ATTEMPTS)
         scope.launch {
             val error = runCatching { open() }.exceptionOrNull()
             if (error != null) {
@@ -100,7 +120,9 @@ class RscFootPodServer @Inject constructor(
                     val kmh = speedKmh().coerceAtLeast(0.0)
                     totalDistanceM += kmh / 3.6 * (now - last) / 1e9
                     last = now
+                    currentKmh = kmh
                     notifyAll(RscMeasurement.fromTreadmill(kmh, totalDistanceM / 1000.0).encode())
+                    publish()
                 }
             }
         }
@@ -119,6 +141,7 @@ class RscFootPodServer @Inject constructor(
         measurement = null
         connected.clear()
         subscribed.clear()
+        usedService.clear()
         if (_state.value !is FootPodState.Failed) _state.value = FootPodState.Off
     }
 
@@ -168,6 +191,7 @@ class RscFootPodServer @Inject constructor(
         var result: Int? = NO_ANSWER
         for (i in 0 until ATTEMPTS) {
             if (i > 0) delay(RETRY_DELAY_MS * i)
+            _state.value = FootPodState.Starting(i + 1, ATTEMPTS)
             result = if (i < ATTEMPTS - 1) {
                 advertiseSet(advertiser, data, intervalFor(i))
             } else {
@@ -263,9 +287,11 @@ class RscFootPodServer @Inject constructor(
 
     private fun publish() {
         if (!isRunning) return
+        fun name(a: String) = connected[a]?.let { d -> runCatching { d.name }.getOrNull() } ?: a
         _state.value = FootPodState.Active(
-            connected = connected.values.map { d -> runCatching { d.name }.getOrNull() ?: d.address },
-            subscribers = subscribed.size,
+            watches = subscribed.filter { connected.containsKey(it) }.map(::name),
+            pending = usedService.filter { connected.containsKey(it) && it !in subscribed }.map(::name),
+            speedKmh = currentKmh,
         )
     }
 
@@ -285,6 +311,10 @@ class RscFootPodServer @Inject constructor(
         }
     }
 
+    private fun markUsed(device: BluetoothDevice) {
+        if (usedService.add(device.address)) publish()
+    }
+
     private val callback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             serviceAdded?.complete(status)
@@ -297,12 +327,14 @@ class RscFootPodServer @Inject constructor(
             } else {
                 connected.remove(device.address)
                 subscribed.remove(device.address)
+                usedService.remove(device.address)
                 log.info("RSC", "Zegarek rozłączony: ${device.address}")
             }
             publish()
         }
 
         override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, c: BluetoothGattCharacteristic) {
+            markUsed(device)
             val value = when (c.uuid) {
                 BleUuids.RSC_FEATURE -> RscMeasurement.FEATURE
                 BleUuids.SENSOR_LOCATION -> RscMeasurement.SENSOR_LOCATION_TOP_OF_SHOE
@@ -319,6 +351,7 @@ class RscFootPodServer @Inject constructor(
         }
 
         override fun onDescriptorReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, d: BluetoothGattDescriptor) {
+            markUsed(device)
             val value = if (device.address in subscribed) {
                 BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             } else {
@@ -336,9 +369,10 @@ class RscFootPodServer @Inject constructor(
             offset: Int,
             value: ByteArray?,
         ) {
+            markUsed(device)
             val ok = d.uuid == BleUuids.CCCD && value != null && value.size == 2
             if (ok) {
-                if (value!![0].toInt() and 0x01 != 0) subscribed += device.address else subscribed -= device.address
+                if (value[0].toInt() and 0x01 != 0) subscribed += device.address else subscribed -= device.address
                 log.info("RSC", "Subskrypcja ${device.address}: ${device.address in subscribed}")
                 publish()
             }
