@@ -61,6 +61,7 @@ data class ProgramStep(
         is StepGoal.Distance -> (target as? StepTarget.Speed)
             ?.takeIf { it.kmh > 0 }
             ?.let { (goal.meters / (it.kmh / 3.6)).toInt() }
+        StepGoal.Open -> null
     }
 }
 
@@ -89,6 +90,11 @@ sealed interface StepGoal {
     @Serializable
     @SerialName("distance")
     data class Distance(val meters: Int) : StepGoal
+
+    /** No end condition: runs until the user stops (manual workout). */
+    @Serializable
+    @SerialName("open")
+    data object Open : StepGoal
 }
 
 @Serializable

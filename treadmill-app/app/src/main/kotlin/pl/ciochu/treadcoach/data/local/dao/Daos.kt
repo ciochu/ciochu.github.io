@@ -42,12 +42,18 @@ interface WorkoutDao {
 
     @Query("DELETE FROM workouts WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("SELECT * FROM telemetry_samples WHERE workoutId = :id ORDER BY elapsedSec")
+    suspend fun samples(id: String): List<TelemetrySampleEntity>
 }
 
 @Dao
 interface ProgramDao {
     @Query("SELECT * FROM custom_programs WHERE ownerUid = :uid ORDER BY name")
     fun observe(uid: String): Flow<List<CustomProgramEntity>>
+
+    @Query("SELECT * FROM custom_programs WHERE id = :id")
+    suspend fun byId(id: String): CustomProgramEntity?
 
     @Upsert
     suspend fun upsert(program: CustomProgramEntity)

@@ -12,7 +12,7 @@ Architektura, struktura pakietów i schemat Firestore: [docs/ARCHITECTURE.md](do
 |---|---|---|
 | 1 | Architektura, modele (domena / Room / Firestore), uprawnienia, Foreground Service, szkielet UI | ✅ |
 | 2 | BLE client: skaner, FTMS + FitShow, komendy prędkości, ekran diagnostyczny | ✅ (FTMS do sprawdzenia w aplikacji) |
-| 3 | WorkoutEngine, dashboard, kreator interwałów, gotowe programy, TTS | |
+| 3 | WorkoutEngine, dashboard, kreator interwałów, gotowe programy, TTS | ✅ |
 | 4 | Foot pod RSC `0x1814`, tętno `0x180D`, Health Connect | |
 | 5 | Firestore: bieżnia współdzielona, serwis, buty, historia, eksport TCX/FIT | |
 
@@ -23,7 +23,7 @@ Wymagania: JDK 17+, Android SDK z platformą **android-37.2** (`sdkmanager "plat
 ```bash
 ./gradlew :domain:test            # testy logiki (czysta JVM)
 ./gradlew :protocol:test          # kodeki FTMS / FitShow
-./gradlew :app:testDebugUnitTest  # testy mapowań Room/Firestore
+./gradlew :app:testDebugUnitTest  # testy mapowań Room/Firestore i kreatora interwałów
 ./gradlew :app:assembleDebug      # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -44,3 +44,15 @@ Bez `google-services.json` aplikacja się buduje. Do Etapu 4 można testować BL
 3. Status powinien pokazać `FTMS` bez dopisku „tylko odczyt”, a „Możliwości” listę funkcji i zakres 1.0–15.0 km/h.
 4. Stojąc obok pasa: **Start**, preset **3**, przyciski **+0.1/+0.5**, **Stop płynny**.
 5. Wygaś ekran na minutę: w powiadomieniu powinna być aktualna prędkość, a połączenie ma przetrwać.
+
+## Test Etapu 3 na bieżni
+
+1. W **Ustawieniach** (ikona na ekranie głównym) wpisz tętno maksymalne, wybierz krok +/− (0.1 lub 0.5) i presety.
+2. Połącz bieżnię, wejdź w **Rozpocznij trening** → np. **Trening dowolny** → **Start**.
+   Bieżnia rusza po ok. 3 s; dashboard pokazuje prędkość, czas, dystans, tempo i tętno z uchwytów.
+3. Sprawdź +/−, presety, **Pauza / Wznów** i **Zakończ trening** (bieżnia zwalnia po 1 km/h co sekundę, potem Stop).
+4. **Kreator interwałów**: zbuduj krótki program (np. 2 × [0:30 @ 4, 0:30 @ 5]) i uruchom go.
+   5 s przed każdą zmianą lektor mówi np. „Za 5 sekund przyspieszamy do 5 kilometrów na godzinę”.
+5. Zgaś ekran: powiadomienie pokazuje bieżący krok, a **Zatrzymaj i rozłącz** w powiadomieniu najpierw łagodnie hamuje.
+
+Treningi zapisują się lokalnie (Room) i czekają na wysłanie do Firestore w Etapie 5.

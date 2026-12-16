@@ -25,20 +25,24 @@ import pl.ciochu.treadcoach.core.di.ApplicationScope
 import pl.ciochu.treadcoach.core.notifications.NotificationChannels
 import pl.ciochu.treadcoach.core.permissions.AppPermissions
 import pl.ciochu.treadcoach.domain.model.live.TreadmillConnection
+import pl.ciochu.treadcoach.domain.engine.WorkoutPhase
 import pl.ciochu.treadcoach.domain.util.Pace
+import pl.ciochu.treadcoach.workout.WorkoutSessionController
 import kotlinx.coroutines.CoroutineScope
 import javax.inject.Inject
 
 /**
  * Foreground service that keeps the process (and so the treadmill link held by
  * [TreadmillManager]) alive while the screen is off. It runs exactly while a
- * treadmill is connected. WorkoutEngine and TTS (Stage 3) and the foot pod
- * (Stage 4) attach here later.
+ * treadmill is connected. The workout itself runs in [WorkoutSessionController]
+ * (application scope); this service shows its progress and keeps it alive.
  */
 @AndroidEntryPoint
 class WorkoutSessionService : LifecycleService() {
 
     @Inject lateinit var treadmill: TreadmillManager
+
+    @Inject lateinit var session: WorkoutSessionController
 
     @Inject @ApplicationScope
     lateinit var appScope: CoroutineScope
@@ -51,7 +55,8 @@ class WorkoutSessionService : LifecycleService() {
             // Brake gently before dropping the link: the belt may be running.
             // Runs in the app scope so it completes even as this service stops.
             appScope.launch {
-                treadmill.rampDownAndStop()
+                // A running workout ramps down itself and is saved; otherwise brake directly.
+                if (session.isRunning) session.stopAndJoin() else treadmill.rampDownAndStop()
                 treadmill.disconnect()
             }
             return START_NOT_STICKY
@@ -67,14 +72,23 @@ class WorkoutSessionService : LifecycleService() {
         if (observing) return
         observing = true
         lifecycleScope.launch {
-            combine(treadmill.connection, treadmill.liveData) { conn, data ->
-                val text = when (conn) {
-                    is TreadmillConnection.Connected -> buildString {
+            combine(treadmill.connection, treadmill.liveData, session.state) { conn, data, w ->
+                val running = w != null && w.phase != WorkoutPhase.FINISHED && w.phase != WorkoutPhase.FAILED
+                val text = when {
+                    conn !is TreadmillConnection.Connected -> null
+                    running -> buildString {
+                        append("%.1f km/h · %.2f km · %s".format(data.speedKmh, w.distanceKm, Pace.formatDuration(w.elapsedSec)))
+                        if (w.phase == WorkoutPhase.PAUSED) append(" · pauza")
+                        w.step?.takeIf { w.stepCount > 1 }?.let { st ->
+                            append(" · ").append(st.name)
+                            w.stepRemainingSec?.let { append(" ").append(Pace.formatDuration(it)) }
+                        }
+                    }
+                    else -> buildString {
                         append("%.1f km/h".format(data.speedKmh))
                         data.distanceKm?.let { append(" · %.2f km".format(it)) }
                         data.elapsedSec?.let { append(" · ").append(Pace.formatDuration(it)) }
                     }
-                    else -> null
                 }
                 conn to text
             }.distinctUntilChanged().collect { (conn, text) ->

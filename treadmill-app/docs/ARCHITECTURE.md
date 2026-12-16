@@ -24,12 +24,14 @@ pl.ciochu.treadcoach
 │   ├── model/                      Treadmill, ServiceCounter, MaintenanceEvent, UserProfile, HrZones,
 │   │   │                           Shoe, Workout, TelemetrySample, WorkoutStats
 │   │   ├── program/                WorkoutProgram, ProgramBlock (ProgramStep | RepeatBlock),
-│   │   │                           StepGoal (Duration | Distance), StepTarget (Speed | HrZone | Free)
+│   │   │                           StepGoal (Duration | Distance | Open), StepTarget (Speed | HrZone | Free)
 │   │   └── live/                   TreadmillLiveData, TreadmillConnection, DiscoveredDevice
 │   ├── repository/                 Auth/User/Treadmill/Shoe/Workout/ProgramRepository (interfejsy)
 │   ├── util/                       Pace (km/h ↔ min/km, formatowanie)
-│   ├── engine/            [E3]     WorkoutEngine, StepScheduler, HrZoneController, SpeedRamp
-│   └── programs/          [E3]     BuiltInPrograms (Walking Pad, Fat Burn, HIIT, Piramida, HR Zone)
+│   ├── engine/                     WorkoutEngine (tik 1 Hz: kroki, zapowiedź T−5 s, regulacja HR,
+│   │                               pilnowanie celu, pauza, łagodny stop), WorkoutState
+│   ├── programs/                   BuiltInPrograms (Walking Pad, Fat Burn ×2, HIIT, Piramida, Strefa HR 2)
+│   └── voice/                      VoiceAnnouncer (interfejs), VoiceMessages (polska odmiana liczebników)
 │
 ├── protocol/                       (:protocol)
 │   ├── BleUuids, TreadmillDetector wykrywanie protokołu (reklama → podpowiedź, GATT → decyzja)
@@ -42,7 +44,7 @@ pl.ciochu.treadcoach
     ├── TreadCoachApp, MainActivity
     ├── core/
     │   ├── di/                     AppModule (dispatchery, ApplicationScope), DatabaseModule, FirebaseModule,
-    │   │                           BleModule, [E3] EngineModule
+    │   │                           BleModule
     │   ├── permissions/            AppPermissions (zestawy uprawnień zależne od API)
     │   └── notifications/          NotificationChannels
     ├── ble/
@@ -54,8 +56,12 @@ pl.ciochu.treadcoach
     │   ├── hr/            [E4]     HeartRateClient (0x180D/0x2A37)
     │   └── footpod/       [E4]     RscFootPodServer (BluetoothGattServer + BluetoothLeAdvertiser)
     ├── service/
-    │   └── WorkoutSessionService   Foreground Service (connectedDevice): właściciel BLE + engine + TTS
-    ├── tts/               [E3]     VoiceAnnouncer (TextToSpeech, pl-PL, audio focus „duck”)
+    │   └── WorkoutSessionService   Foreground Service (connectedDevice): trzyma proces przy życiu,
+    │                               powiadomienie z krokiem treningu, „Zatrzymaj” = łagodny stop
+    ├── workout/                    WorkoutSessionController: jeden WorkoutEngine w ApplicationScope,
+    │                               zapis do Room (IN_PROGRESS → PENDING), odzysk po przerwaniu
+    ├── settings/                   UserPreferences (DataStore): głos, krok +/−, presety, HRmax, buty
+    ├── tts/                        AndroidVoiceAnnouncer (TextToSpeech, pl-PL, audio focus „duck”)
     ├── health/            [E4]     HealthConnectExporter (ExerciseSession + HR + Distance + Speed + kcal)
     ├── export/            [E5]     TcxExporter, FitExporter
     ├── data/
@@ -68,8 +74,9 @@ pl.ciochu.treadcoach
         ├── navigation/             AppNavHost, Route (type-safe, kotlinx.serialization)
         ├── home/                   ekran główny (+ alerty serwisowe w E5)
         ├── diagnostics/            skaner BLE, drzewo usług/charakterystyk, test zmiany prędkości
-        ├── workout/       [E3]     Dashboard (kafelki, +/-, presety, pauza/stop), wybór butów
-        ├── programs/      [E3]     lista programów, kreator interwałów
+        ├── workout/                Dashboard (kafelki, +/-, presety, pauza/dalej/stop, podsumowanie)
+        ├── programs/               lista programów + podgląd, kreator interwałów (ProgramDraft)
+        ├── settings/               ustawienia treningu
         ├── sensors/       [E4]     foot pod, pas HR, Health Connect
         ├── maintenance/   [E5]     smarowanie, wymiana pasa, historia serwisu, zaproszenia
         ├── shoes/         [E5]
@@ -82,7 +89,7 @@ pl.ciochu.treadcoach
  Bieżnia ──BLE notify──▶ TreadmillClient ──Flow<TreadmillLiveData>──┐
  Zegarek/pas ──0x2A37──▶ HeartRateClient ──Flow<Int>───────────────┤
                                                                     ▼
-                                    WorkoutSessionService (Foreground, connectedDevice)
+                     WorkoutSessionController (ApplicationScope; proces trzyma WorkoutSessionService)
                                     └─ WorkoutEngine (stan: krok, czas, dystans)
                                          ├─ setSpeed() ─▶ TreadmillClient (FTMS 0x02 / FitShow)
                                          ├─ T-5 s ─────▶ VoiceAnnouncer (TTS)
@@ -93,9 +100,12 @@ pl.ciochu.treadcoach
                                        → Health Connect
 ```
 
-`WorkoutSessionService` jest jedynym właścicielem połączeń BLE. UI tylko obserwuje `StateFlow`
-i wysyła intencje (MVI): `SpeedUp`, `SetPreset(8.0)`, `Pause`, `Stop`. Dzięki temu wygaszenie
-ekranu albo zniszczenie Activity nie przerywa treningu.
+Połączenie BLE (`TreadmillManager`) i trening (`WorkoutSessionController`) to singletony w
+`ApplicationScope`; `WorkoutSessionService` (foreground, connectedDevice) utrzymuje proces, dopóki
+bieżnia jest połączona. UI tylko obserwuje `StateFlow<WorkoutState>` i wysyła komendy
+(`changeSpeedBy`, `setSpeed`, `pause`, `skipStep`, `stop`). Dzięki temu wygaszenie ekranu albo
+zniszczenie Activity nie przerywa treningu. Ręczna zmiana prędkości wyłącza pilnowanie celu do
+końca kroku; nowy krok przywraca jego prędkość.
 
 ## 3. Schemat Firestore
 
