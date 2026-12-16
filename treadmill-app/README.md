@@ -13,7 +13,7 @@ Architektura, struktura pakietów i schemat Firestore: [docs/ARCHITECTURE.md](do
 | 1 | Architektura, modele (domena / Room / Firestore), uprawnienia, Foreground Service, szkielet UI | ✅ |
 | 2 | BLE client: skaner, FTMS + FitShow, komendy prędkości, ekran diagnostyczny | ✅ (FTMS do sprawdzenia w aplikacji) |
 | 3 | WorkoutEngine, dashboard, kreator interwałów, gotowe programy, TTS | ✅ |
-| 4 | Foot pod RSC `0x1814`, tętno `0x180D`, Health Connect | |
+| 4 | Foot pod RSC `0x1814`, tętno `0x180D`, Health Connect | ✅ |
 | 5 | Firestore: bieżnia współdzielona, serwis, buty, historia, eksport TCX/FIT | |
 
 ## Budowanie
@@ -56,3 +56,14 @@ Bez `google-services.json` aplikacja się buduje. Do Etapu 4 można testować BL
 5. Zgaś ekran: powiadomienie pokazuje bieżący krok, a **Zatrzymaj i rozłącz** w powiadomieniu najpierw łagodnie hamuje.
 
 Treningi zapisują się lokalnie (Room) i czekają na wysłanie do Firestore w Etapie 5.
+
+## Test Etapu 4
+
+1. **Zegarek i czujniki** → włącz **Foot pod**. Po połączeniu z bieżnią status zmieni się na „Rozgłasza się”.
+2. Na zegarku Garmin: Czujniki i akcesoria → Dodaj nowy → Czujnik nożny. Po sparowaniu ustaw
+   „Prędkość: Zawsze”, kalibrację 100 % i uruchom aktywność **Bieżnia**. Status w aplikacji: „Wysyła dane do: …”.
+   Kadencja jest szacowana z prędkości (bieżnia jej nie mierzy); prędkość i dystans są dokładne.
+3. **Szukaj czujników tętna** → wybierz pas lub zegarek z włączonym nadawaniem tętna. Ostatni czujnik łączy się sam,
+   gdy połączysz bieżnię. Program „Strefa tętna 2” używa go zamiast uchwytów.
+4. **Health Connect** → Nadaj uprawnienia → włącz wysyłanie. Zakończony trening pojawi się jako „Bieżnia”
+   z dystansem, prędkością, tętnem i kcal (jeśli bieżnia je podaje).

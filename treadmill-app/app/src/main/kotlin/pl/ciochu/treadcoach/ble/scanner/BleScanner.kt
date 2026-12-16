@@ -3,7 +3,9 @@ package pl.ciochu.treadcoach.ble.scanner
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.os.ParcelUuid
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import androidx.core.content.getSystemService
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import pl.ciochu.treadcoach.domain.model.live.DiscoveredDevice
 import pl.ciochu.treadcoach.protocol.TreadmillDetector
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,8 +32,14 @@ class BleScanException(message: String) : Exception(message)
 @Singleton
 class BleScanner @Inject constructor(@ApplicationContext private val context: Context) {
 
+    /** Scan for every device (treadmills often do not advertise their service). */
+    fun scan(): Flow<DiscoveredDevice> = scan(null)
+
+    /** Scan for devices advertising [service] (e.g. heart-rate sensors, which always do). */
+    fun scanForService(service: UUID): Flow<DiscoveredDevice> = scan(service)
+
     @SuppressLint("MissingPermission")
-    fun scan(): Flow<DiscoveredDevice> = callbackFlow {
+    private fun scan(service: UUID?): Flow<DiscoveredDevice> = callbackFlow {
         val scanner = context.getSystemService<BluetoothManager>()?.adapter?.bluetoothLeScanner
             ?: throw BleScanException("Bluetooth jest wyłączony")
 
@@ -50,7 +59,8 @@ class BleScanner @Inject constructor(@ApplicationContext private val context: Co
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(null, settings, callback)
+        val filters = service?.let { listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(it)).build()) }
+        scanner.startScan(filters, settings, callback)
         awaitClose { runCatching { scanner.stopScan(callback) } }
     }
 

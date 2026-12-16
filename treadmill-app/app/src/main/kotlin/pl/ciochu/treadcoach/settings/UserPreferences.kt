@@ -27,6 +27,10 @@ data class WorkoutPrefs(
     val presetsKmh: List<Double> = UserProfile.DEFAULT_PRESETS,
     val maxHr: Int? = null,
     val activeShoeId: String? = null,
+    /** Serve the virtual RSC foot pod whenever the treadmill is connected. */
+    val footPodEnabled: Boolean = false,
+    /** Write finished workouts to Health Connect. */
+    val healthConnectExport: Boolean = false,
 ) {
     val hrZones: HrZones? get() = maxHr?.let(HrZones::fromMaxHr)
 }
@@ -40,6 +44,8 @@ class UserPreferences @Inject constructor(@ApplicationContext private val contex
         val PRESETS = stringPreferencesKey("speed_presets")
         val MAX_HR = intPreferencesKey("max_hr")
         val SHOE = stringPreferencesKey("active_shoe_id")
+        val FOOT_POD = booleanPreferencesKey("foot_pod_enabled")
+        val HEALTH_CONNECT = booleanPreferencesKey("health_connect_export")
     }
 
     val prefs: Flow<WorkoutPrefs> = context.dataStore.data.map { p ->
@@ -50,6 +56,8 @@ class UserPreferences @Inject constructor(@ApplicationContext private val contex
                 ?: UserProfile.DEFAULT_PRESETS,
             maxHr = p[Keys.MAX_HR],
             activeShoeId = p[Keys.SHOE],
+            footPodEnabled = p[Keys.FOOT_POD] ?: false,
+            healthConnectExport = p[Keys.HEALTH_CONNECT] ?: false,
         )
     }
 
@@ -64,4 +72,8 @@ class UserPreferences @Inject constructor(@ApplicationContext private val contex
     suspend fun setMaxHr(v: Int?) = context.dataStore.edit { if (v == null) it.remove(Keys.MAX_HR) else it[Keys.MAX_HR] = v }
 
     suspend fun setActiveShoe(id: String?) = context.dataStore.edit { if (id == null) it.remove(Keys.SHOE) else it[Keys.SHOE] = id }
+
+    suspend fun setFootPodEnabled(v: Boolean) = context.dataStore.edit { it[Keys.FOOT_POD] = v }
+
+    suspend fun setHealthConnectExport(v: Boolean) = context.dataStore.edit { it[Keys.HEALTH_CONNECT] = v }
 }

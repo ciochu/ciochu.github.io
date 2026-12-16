@@ -30,8 +30,13 @@ object BleUuids {
     val MODEL_NUMBER: UUID = uuid16(0x2A24)
     val FIRMWARE_REVISION: UUID = uuid16(0x2A26)
 
-    // Heart rate / RSC (Stage 4)
+    // Heart rate
     val HEART_RATE_SERVICE: UUID = uuid16(0x180D)
     val HEART_RATE_MEASUREMENT: UUID = uuid16(0x2A37)
+
+    // Running Speed and Cadence (virtual foot pod)
     val RSC_SERVICE: UUID = uuid16(0x1814)
+    val RSC_MEASUREMENT: UUID = uuid16(0x2A53)
+    val RSC_FEATURE: UUID = uuid16(0x2A54)
+    val SENSOR_LOCATION: UUID = uuid16(0x2A5D)
 }

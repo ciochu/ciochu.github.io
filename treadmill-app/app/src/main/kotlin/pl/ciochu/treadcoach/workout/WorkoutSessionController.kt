@@ -8,12 +8,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import pl.ciochu.treadcoach.ble.hr.HeartRateMonitor
 import pl.ciochu.treadcoach.ble.treadmill.TreadmillManager
+import kotlinx.coroutines.flow.combine
+import pl.ciochu.treadcoach.health.HealthConnectExporter
 import pl.ciochu.treadcoach.core.di.ApplicationScope
 import pl.ciochu.treadcoach.data.local.dao.WorkoutDao
 import pl.ciochu.treadcoach.data.local.entity.SyncStatus
@@ -48,6 +50,8 @@ class WorkoutSessionController @Inject constructor(
     private val voice: AndroidVoiceAnnouncer,
     private val prefs: UserPreferences,
     private val workoutDao: WorkoutDao,
+    private val hrMonitor: HeartRateMonitor,
+    private val healthConnect: HealthConnectExporter,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val _engine = MutableStateFlow<WorkoutEngine?>(null)
@@ -60,10 +64,13 @@ class WorkoutSessionController @Inject constructor(
     private val _lastFinishedId = MutableStateFlow<String?>(null)
     val lastFinishedId: StateFlow<String?> = _lastFinishedId.asStateFlow()
 
-    /** Heart rate fed to the engine. Stage 3: the treadmill's hand grips; Stage 4 adds BLE sensors. */
-    private val heartRate: StateFlow<Int?> = treadmill.liveData
-        .map { it.heartRate }
-        .stateIn(scope, SharingStarted.Eagerly, null)
+    /**
+     * Heart rate fed to the engine: a BLE sensor (strap / watch) when it has a
+     * fresh reading, otherwise the treadmill's hand grips.
+     */
+    private val heartRate: StateFlow<Int?> = combine(hrMonitor.reading, treadmill.liveData) { _, data ->
+        hrMonitor.currentBpm() ?: data.heartRate?.takeIf { it > 0 }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
 
     private var runJob: Job? = null
     private val lock = Mutex()
@@ -102,6 +109,7 @@ class WorkoutSessionController @Inject constructor(
         val startedAt = Instant.now()
         // BLE address for now; Stage 5 links it to the shared Firestore treadmill id.
         val treadmillAddress = conn.address
+        val kcalAtStart = treadmill.liveData.value.caloriesKcal
         workoutDao.upsert(
             emptyWorkout(id, program, startedAt, shoeId ?: p.activeShoeId, treadmillAddress).toEntity(SyncStatus.IN_PROGRESS),
         )
@@ -121,7 +129,8 @@ class WorkoutSessionController @Inject constructor(
             } finally {
                 recorder.cancel()
                 flush(id, buffer)
-                close(id, engine, program, startedAt, shoeId ?: p.activeShoeId, treadmillAddress)
+                val kcal = treadmill.liveData.value.caloriesKcal?.let { end -> end - (kcalAtStart ?: 0) }?.takeIf { it > 0 }
+                close(id, engine, program, startedAt, shoeId ?: p.activeShoeId, treadmillAddress, kcal)
             }
         }
         null
@@ -165,6 +174,7 @@ class WorkoutSessionController @Inject constructor(
         startedAt: Instant,
         shoeId: String?,
         treadmillId: String?,
+        caloriesKcal: Int?,
     ) {
         val samples = engine.recorded
         val summary = WorkoutStats.summarize(samples)
@@ -179,9 +189,13 @@ class WorkoutSessionController @Inject constructor(
             maxSpeedKmh = summary.maxSpeedKmh,
             avgHr = summary.avgHr,
             maxHr = summary.maxHr,
+            caloriesKcal = caloriesKcal,
         )
         workoutDao.upsert(workout.toEntity(SyncStatus.PENDING))
         _lastFinishedId.value = id
+        if (prefs.current().healthConnectExport) {
+            healthConnect.export(id)?.let { Log.w(TAG, it) }
+        }
     }
 
     /** Closes a workout left IN_PROGRESS by a crash or a killed process. */

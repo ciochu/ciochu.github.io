@@ -37,8 +37,8 @@ pl.ciochu.treadcoach
 │   ├── BleUuids, TreadmillDetector wykrywanie protokołu (reklama → podpowiedź, GATT → decyzja)
 │   ├── ftms/                       FtmsTreadmillData, FtmsCommand/FtmsResponse, zakresy, Feature, Status
 │   ├── fitshow/                    FitShowCodec (XOR), FitShowFrameAssembler, FitShowStatus (niezweryfikowane)
-│   ├── rsc/               [E4]     RscMeasurementEncoder (1/256 m/s)
-│   └── hr/                [E4]     HeartRateParser (uint8/uint16, RR)
+│   ├── rsc/                        RscMeasurement (1/256 m/s, kadencja szacowana z prędkości)
+│   └── hr/                         HeartRateMeasurement (uint8/uint16, kontakt, energia, RR)
 │
 └── (:app)
     ├── TreadCoachApp, MainActivity
@@ -53,8 +53,9 @@ pl.ciochu.treadcoach
     │   ├── gatt/                   GattConnection: kolejka operacji GATT (1 naraz, timeout), subskrypcje
     │   ├── treadmill/              TreadmillManager (TreadmillController, singleton), TreadmillClient →
     │   │                           FtmsTreadmillClient, FitShowTreadmillClient
-    │   ├── hr/            [E4]     HeartRateClient (0x180D/0x2A37)
-    │   └── footpod/       [E4]     RscFootPodServer (BluetoothGattServer + BluetoothLeAdvertiser)
+    │   ├── hr/                     HeartRateMonitor (0x180D/0x2A37, auto-reconnect)
+    │   └── footpod/                RscFootPodServer (BluetoothGattServer + BluetoothLeAdvertiser)
+    ├── sensors/                    SensorHub: foot pod gdy bieżnia połączona, auto-łączenie pasa HR
     ├── service/
     │   └── WorkoutSessionService   Foreground Service (connectedDevice): trzyma proces przy życiu,
     │                               powiadomienie z krokiem treningu, „Zatrzymaj” = łagodny stop
@@ -62,7 +63,7 @@ pl.ciochu.treadcoach
     │                               zapis do Room (IN_PROGRESS → PENDING), odzysk po przerwaniu
     ├── settings/                   UserPreferences (DataStore): głos, krok +/−, presety, HRmax, buty
     ├── tts/                        AndroidVoiceAnnouncer (TextToSpeech, pl-PL, audio focus „duck”)
-    ├── health/            [E4]     HealthConnectExporter (ExerciseSession + HR + Distance + Speed + kcal)
+    ├── health/                     HealthConnectExporter (ExerciseSession + HR + Distance + Speed + kcal)
     ├── export/            [E5]     TcxExporter, FitExporter
     ├── data/
     │   ├── local/                  Room: TreadCoachDatabase, entity/, dao/, mapper/
@@ -77,7 +78,7 @@ pl.ciochu.treadcoach
         ├── workout/                Dashboard (kafelki, +/-, presety, pauza/dalej/stop, podsumowanie)
         ├── programs/               lista programów + podgląd, kreator interwałów (ProgramDraft)
         ├── settings/               ustawienia treningu
-        ├── sensors/       [E4]     foot pod, pas HR, Health Connect
+        ├── sensors/                foot pod, pas HR, Health Connect
         ├── maintenance/   [E5]     smarowanie, wymiana pasa, historia serwisu, zaproszenia
         ├── shoes/         [E5]
         └── history/       [E5]     lista + filtry, szczegóły z wykresem, eksport

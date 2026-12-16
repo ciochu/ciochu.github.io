@@ -10,6 +10,7 @@ import pl.ciochu.treadcoach.ui.home.HomeScreen
 import pl.ciochu.treadcoach.ui.home.PlaceholderScreen
 import pl.ciochu.treadcoach.ui.programs.ProgramEditorScreen
 import pl.ciochu.treadcoach.ui.programs.ProgramPickerScreen
+import pl.ciochu.treadcoach.ui.sensors.SensorsScreen
 import pl.ciochu.treadcoach.ui.settings.SettingsScreen
 import pl.ciochu.treadcoach.ui.workout.ActiveWorkoutScreen
 
@@ -21,7 +22,7 @@ sealed interface Route {
     @Serializable data class ProgramEditor(val programId: String? = null) : Route
     @Serializable data object ActiveWorkout : Route
     @Serializable data object Settings : Route
-    @Serializable data object Sensors : Route             // Stage 4
+    @Serializable data object Sensors : Route
     @Serializable data object Maintenance : Route         // Stage 5
     @Serializable data object Shoes : Route               // Stage 5
     @Serializable data object History : Route             // Stage 5
@@ -47,7 +48,7 @@ fun AppNavHost() {
         composable<Route.ProgramEditor> { ProgramEditorScreen(onBack = nav::popBackStack) }
         composable<Route.ActiveWorkout> { ActiveWorkoutScreen(onBack = nav::popBackStack) }
         composable<Route.Settings> { SettingsScreen(onBack = nav::popBackStack) }
-        composable<Route.Sensors> { PlaceholderScreen("Zegarek i czujniki", "Etap 4", nav::popBackStack) }
+        composable<Route.Sensors> { SensorsScreen(onBack = nav::popBackStack) }
         composable<Route.Maintenance> { PlaceholderScreen("Serwis bieżni", "Etap 5", nav::popBackStack) }
         composable<Route.Shoes> { PlaceholderScreen("Buty", "Etap 5", nav::popBackStack) }
         composable<Route.History> { PlaceholderScreen("Historia", "Etap 5", nav::popBackStack) }

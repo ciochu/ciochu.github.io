@@ -3,11 +3,16 @@ package pl.ciochu.treadcoach
 import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import pl.ciochu.treadcoach.core.notifications.NotificationChannels
+import pl.ciochu.treadcoach.sensors.SensorHub
+import javax.inject.Inject
 
 @HiltAndroidApp
 class TreadCoachApp : Application() {
+    @Inject lateinit var sensorHub: SensorHub
+
     override fun onCreate() {
         super.onCreate()
         NotificationChannels.createAll(this)
+        sensorHub.start()
     }
 }
