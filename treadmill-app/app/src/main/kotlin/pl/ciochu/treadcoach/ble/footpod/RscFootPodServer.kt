@@ -13,6 +13,10 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
+import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
@@ -106,7 +110,7 @@ class RscFootPodServer @Inject constructor(
         ticker?.cancel()
         ticker = null
         val adapter = context.getSystemService<BluetoothManager>()?.adapter
-        runCatching { adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) }
+        stopAdvertising(adapter?.bluetoothLeAdvertiser)
         server?.let { s ->
             connected.values.forEach { runCatching { s.cancelConnection(it) } }
             runCatching { s.close() }
@@ -158,61 +162,84 @@ class RscFootPodServer @Inject constructor(
             .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(BleUuids.RSC_SERVICE))
             .build()
-        val withName = AdvertiseData.Builder().setIncludeDeviceName(true).build()
-        // The Bluetooth controller often refuses to advertise while it is busy
-        // connecting (treadmill, HR scan), with "internal error". Retry a few
-        // times with gentler settings; the name in the scan response is optional.
-        val attempts = listOf(
-            Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY, AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, withName),
-            Triple(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
-            Triple(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
-            Triple(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER, AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM, null),
-        )
-        var result: Int? = null
-        for ((i, a) in attempts.withIndex()) {
+        // Samsung and other phones sometimes never answer the old startAdvertising()
+        // while the controller is busy (treadmill link, HR scan). The AdvertisingSet API
+        // (Android 8+) is more reliable; try it first, with growing pauses, then the old one.
+        var result: Int? = NO_ANSWER
+        for (i in 0 until ATTEMPTS) {
             if (i > 0) delay(RETRY_DELAY_MS * i)
-            runCatching { advertiser.stopAdvertising(advertiseCallback) }
-            val settings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(a.first)
-                .setTxPowerLevel(a.second)
-                .setConnectable(true)
-                .setTimeout(0)
-                .build()
-            result = advertise(advertiser, settings, data, a.third)
+            result = if (i < ATTEMPTS - 1) {
+                advertiseSet(advertiser, data, intervalFor(i))
+            } else {
+                advertiseLegacy(advertiser, data)
+            }
+            log.info("RSC", "Rozgłaszanie, próba ${i + 1}/$ATTEMPTS: ${result?.let(::describe) ?: "OK"}")
             if (result == null || result == AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED) break
-            log.info("RSC", "Rozgłaszanie, próba ${i + 1}: ${describe(result)}")
         }
         if (result != null) error(describe(result))
         log.info("RSC", "Foot pod rozgłasza usługę 0x1814")
         publish()
     }
 
-    private var advertiseResult: CompletableDeferred<Int?>? = null
+    private var advertisingSet: AdvertisingSetCallback? = null
+    private var legacyCallback: AdvertiseCallback? = null
 
-    private val advertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-            advertiseResult?.complete(null)
-        }
-
-        override fun onStartFailure(errorCode: Int) {
-            advertiseResult?.complete(errorCode)
-        }
+    private fun intervalFor(attempt: Int) = when (attempt) {
+        0 -> AdvertisingSetParameters.INTERVAL_LOW
+        else -> AdvertisingSetParameters.INTERVAL_MEDIUM
     }
 
-    /** Returns null on success, else the AdvertiseCallback error code. */
-    private suspend fun advertise(
-        advertiser: android.bluetooth.le.BluetoothLeAdvertiser,
-        settings: AdvertiseSettings,
-        data: AdvertiseData,
-        scanResponse: AdvertiseData?,
-    ): Int? {
-        val d = CompletableDeferred<Int?>().also { advertiseResult = it }
-        if (scanResponse != null) {
-            advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
-        } else {
-            advertiser.startAdvertising(settings, data, advertiseCallback)
+    /** Returns null on success, else an AdvertiseCallback error code or [NO_ANSWER]. */
+    private suspend fun advertiseSet(advertiser: BluetoothLeAdvertiser, data: AdvertiseData, interval: Int): Int? {
+        stopAdvertising(advertiser)
+        val result = CompletableDeferred<Int?>()
+        val cb = object : AdvertisingSetCallback() {
+            override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, status: Int) {
+                result.complete(if (status == ADVERTISE_SUCCESS) null else status)
+            }
         }
-        return withTimeoutOrNull(5_000) { d.await() } ?: NO_ANSWER
+        advertisingSet = cb
+        val params = AdvertisingSetParameters.Builder()
+            .setLegacyMode(true) // older watches only scan legacy advertisements
+            .setConnectable(true)
+            .setScannable(true)
+            .setInterval(interval)
+            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
+            .build()
+        runCatching { advertiser.startAdvertisingSet(params, data, null, null, null, cb) }
+            .onFailure { return AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR }
+        return withTimeoutOrNull(ANSWER_TIMEOUT_MS) { result.await() } ?: NO_ANSWER
+    }
+
+    private suspend fun advertiseLegacy(advertiser: BluetoothLeAdvertiser, data: AdvertiseData): Int? {
+        stopAdvertising(advertiser)
+        val result = CompletableDeferred<Int?>()
+        val cb = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                result.complete(null)
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                result.complete(errorCode)
+            }
+        }
+        legacyCallback = cb
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+        runCatching { advertiser.startAdvertising(settings, data, cb) }
+            .onFailure { return AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR }
+        return withTimeoutOrNull(ANSWER_TIMEOUT_MS) { result.await() } ?: NO_ANSWER
+    }
+
+    private fun stopAdvertising(advertiser: BluetoothLeAdvertiser?) {
+        advertisingSet?.let { cb -> runCatching { advertiser?.stopAdvertisingSet(cb) } }
+        legacyCallback?.let { cb -> runCatching { advertiser?.stopAdvertising(cb) } }
+        advertisingSet = null
+        legacyCallback = null
     }
 
     private fun describe(code: Int): String = when (code) {
@@ -223,13 +250,15 @@ class RscFootPodServer @Inject constructor(
         AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR ->
             "Bluetooth telefonu odrzucił rozgłaszanie (kod 4). Wyłącz i włącz przełącznik; jeśli nie pomoże – wyłącz i włącz Bluetooth"
         AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "Ten telefon nie obsługuje trybu czujnika BLE (kod 5)"
-        NO_ANSWER -> "Bluetooth nie odpowiedział na prośbę o rozgłaszanie"
+        NO_ANSWER -> "Bluetooth telefonu nie odpowiedział na prośbę o rozgłaszanie. Wyłącz i włącz Bluetooth w telefonie, potem ten przełącznik"
         else -> "Rozgłaszanie nie powiodło się (kod $code)"
     }
 
     private companion object {
         const val NO_ANSWER = -1
         const val RETRY_DELAY_MS = 1_500L
+        const val ATTEMPTS = 3
+        const val ANSWER_TIMEOUT_MS = 10_000L
     }
 
     private fun publish() {
