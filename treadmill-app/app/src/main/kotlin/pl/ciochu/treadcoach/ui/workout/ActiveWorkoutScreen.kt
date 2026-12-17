@@ -440,6 +440,15 @@ private fun Summary(s: WorkoutState, onClose: () -> Unit) {
             Tile("ŚR. TEMPO", Pace.formatFromSpeed(avg))
         }
         Text("Trening zapisany w historii.", style = MaterialTheme.typography.bodyMedium)
+        if (s.distanceKm >= 0.1) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Text(
+                    "Garmin: przy zapisie biegu na bieżni wybierz „Kalibruj i zapisz” i wpisz %.2f km – zegarek poprawi dystans i nauczy się Twojego kroku.".format(s.distanceKm),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
         Button(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Gotowe") }
     }
 }

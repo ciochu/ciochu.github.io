@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import pl.ciochu.treadcoach.ble.footpod.FootPodState
 import pl.ciochu.treadcoach.ble.footpod.RscFootPodServer
 import pl.ciochu.treadcoach.ble.hr.HeartRateMonitor
 import pl.ciochu.treadcoach.ble.treadmill.TreadmillManager
@@ -45,6 +46,18 @@ class SensorHub @Inject constructor(
                         // tends to refuse advertising while it is busy connecting.
                         delay(FOOT_POD_START_DELAY_MS)
                         footPod.start { treadmill.liveData.value.speedKmh }
+                        // The phone's Bluetooth sometimes ignores the request and accepts it
+                        // a little later: keep retrying in the background while connected.
+                        var retries = 0
+                        footPod.state.collect { st ->
+                            if (st is FootPodState.Failed && retries < MAX_FOOT_POD_RETRIES) {
+                                retries++
+                                delay(FOOT_POD_RETRY_MS)
+                                footPod.restart()
+                            } else if (st is FootPodState.Active) {
+                                retries = 0
+                            }
+                        }
                     } else {
                         footPod.stop()
                     }
@@ -57,5 +70,7 @@ class SensorHub @Inject constructor(
 
     private companion object {
         const val FOOT_POD_START_DELAY_MS = 4_000L
+        const val FOOT_POD_RETRY_MS = 20_000L
+        const val MAX_FOOT_POD_RETRIES = 6
     }
 }
